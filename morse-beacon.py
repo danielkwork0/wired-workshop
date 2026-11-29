@@ -1,28 +1,33 @@
 # morse-beacon.py  -  Day 1 extension  ·  type a message, the LED blinks it in Morse
 # =============================================================================
 # WHAT IT DOES
-#   Type a message in the REPL and press Enter: the LED blinks it in Morse code
+#   Type a message in the REPL and press Enter: the onboard RGB LED and the
+#   breadboard LED both blink it in Morse code
 #   and the REPL shows each letter's dots and dashes as it goes.
 #   Press the button (or Enter on an empty line) to repeat the last message.
 #   Stop it with Ctrl-C in the REPL, or the MicroPico stop button.
 #
-# WIRING - same as button.py
+# WIRING - same as button.py (all optional: the onboard RGB LED needs none)
 #   GPIO5 ---[ 220-330 ohm ]--- LED --- GND
 #   One leg of the button --- GPIO4, other leg --- GND (internal pull-up)
 #
 # PIN CONFIGURATION  ->  change these if your board is wired differently
 LED_PIN = 5
+RGB_PIN = 48           # onboard WS2812, blinks along with the breadboard LED
+RGB_COLOR = (0, 0, 40) # (red, green, blue), each 0-255. 255 is blinding - stay low
 BUTTON_PIN = 4
 UNIT_MS = 120          # length of one dot. Everything else is a multiple of it
 DEBOUNCE_MS = 30
 # =============================================================================
 
 from machine import Pin
+import neopixel
 import select
 import sys
 import time
 
 led = Pin(LED_PIN, Pin.OUT)
+pixel = neopixel.NeoPixel(Pin(RGB_PIN), 1)
 button = Pin(BUTTON_PIN, Pin.IN, Pin.PULL_UP)
 
 # International Morse timing, in units: dot 1, dash 3, gap inside a letter 1,
@@ -43,10 +48,16 @@ CODE = {
 }
 
 
+def light(on):
+    led.value(1 if on else 0)
+    pixel[0] = RGB_COLOR if on else (0, 0, 0)
+    pixel.write()
+
+
 def blink(units):
-    led.value(1)
+    light(True)
     time.sleep_ms(units * UNIT_MS)
-    led.value(0)
+    light(False)
 
 
 def send(message):
@@ -128,6 +139,6 @@ try:
                 sys.stdout.write(typed)
 
 except KeyboardInterrupt:
-    led.value(0)
+    light(False)
     print()
-    print("stopped - LED off")
+    print("stopped - LEDs off")
