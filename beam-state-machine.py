@@ -34,9 +34,11 @@ BEAM_PULLUP = True
 BROKEN_VALUE = 0       # what the pin reads while the beam is blocked
 DEBOUNCE_MS = 20
 HOLD_MS = 500          # breaks longer than this count as a "hold", not a "poke"
+STATS_EVERY = 10       # print polling stats after every this many breaks
 # =============================================================================
 
 from machine import Pin
+import math
 import time
 
 
@@ -99,6 +101,16 @@ led = Pin(LED_PIN, Pin.OUT)
 
 start = time.ticks_ms()
 counts = {"break": 0, "poke": 0, "hold": 0}
+loop = {"n": 0, "sum": 0, "sq": 0, "max": 0}    # iteration times, in us
+
+
+def print_stats():
+    n = loop["n"]
+    avg = loop["sum"] / n
+    std = math.sqrt(max(loop["sq"] / n - avg * avg, 0))
+    print("# polling over {} iterations: avg {:.1f} us, std {:.1f} us, max {} us"
+          .format(n, avg, std, loop["max"]))
+    loop.update(n=0, sum=0, sq=0, max=0)
 
 
 def report(event, t, duration):
@@ -118,12 +130,27 @@ if beam.value() == BROKEN_VALUE:
     print("Warning: the beam reads broken at the start - check alignment.")
 print("timestamp_ms,sensor,value")
 
+last = time.ticks_us()
+
 try:
     while True:
         t = time.ticks_diff(time.ticks_ms(), start)
+        breaks = counts["break"]
         sm.update(beam.value() == BROKEN_VALUE, t)
         led.value(1 if sm.state in (Beam.BROKEN, Beam.MAYBE_INTACT) else 0)
-        time.sleep_ms(1)
+
+        now = time.ticks_us()
+        dt = time.ticks_diff(now, last)
+        last = now
+        loop["n"] += 1
+        loop["sum"] += dt
+        loop["sq"] += dt * dt
+        if dt > loop["max"]:
+            loop["max"] = dt
+
+        if counts["break"] != breaks and counts["break"] % STATS_EVERY == 0:
+            print_stats()
+            last = time.ticks_us()      # don't bill the print to the next window
 
 except KeyboardInterrupt:
     led.value(0)
