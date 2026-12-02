@@ -20,8 +20,8 @@
 #   python3 analyze.py run1.csv
 #   python3 analyze.py run1.csv --show      also open the figure in a window
 #
-#   The log is the board's output saved to a file: paste it from Thonny, or
-#   let dashboard.py save it (--save). Comment lines (#) and anything that
+#   The log is the CSV from the dashboard's "Download CSV" button, or the
+#   VS Code terminal output pasted into a file. Comment lines (#) and anything that
 #   isn't timestamp_ms,sensor,value are skipped.
 #
 # NEEDS

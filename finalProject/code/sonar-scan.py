@@ -59,7 +59,7 @@
 #   with enough cable slack to reach both ends of the sweep. 90° must point
 #   straight into the arena.
 #
-# OUTPUT (CSV; dashboard.py reads it live and saves it to a file)
+# OUTPUT (CSV; demo-wifi.py shows it live and the page saves it)
 #   timestamp_ms,sweep,<n>               a sweep starts (n = 0, 1, 2 ...)
 #   timestamp_ms,scan_<angle>,<cm>       median distance at that angle (nan = no reading)
 #   timestamp_ms,baseline_<angle>,<cm>   empty-arena distance, once, after the baseline sweeps
