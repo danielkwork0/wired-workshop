@@ -45,6 +45,7 @@ CONNECT_TIMEOUT_S = 15
 BUFFER_LINES = 300      # recent log lines kept for the page (≈30 s of assay, ≈7 sweeps)
 STICKY_LINES = 200      # baseline / crossing / dwell / target lines kept longer
 MAX_REPLY_LINES = 150
+SEND_TIMEOUT_MS = 5000  # a slow phone gets this long to receive the page
 HTTP_PORT = 80
 RED_PIN = 5
 GREEN_PIN = 6
@@ -159,10 +160,10 @@ class Web:
             args[k] = v
 
         if path == "/":
-            client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                           b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
-            for i in range(0, len(PAGE_HTML), 1024):
-                client.sendall(PAGE_HTML[i:i + 1024].encode())
+            send(client, b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                         b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+            if not send(client, PAGE_BYTES):
+                _print("# page not fully sent - reload the browser")
         elif path == "/data":
             self.send_data(client, int(args.get("since", "0") or 0))
         elif path == "/mode" and args.get("m") in MODES:
@@ -172,9 +173,9 @@ class Web:
             client.sendall(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
 
     def reply(self, client, body):
-        client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                       b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
-        client.sendall(body.encode())
+        send(client, b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                     b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+        send(client, body.encode())
 
     def send_data(self, client, since):
         """Header line 'next_seq,mode,run,where', then every log line from since on.
@@ -186,11 +187,34 @@ class Web:
         if last2 is not None:
             last = last2
         nxt = last + 1 if last is not None and len(out) >= MAX_REPLY_LINES else self.seq
-        client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                       b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
-        client.sendall("{},{},{},{}\n".format(nxt, self.mode, self.run, self.where).encode())
+        send(client, b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                     b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+        send(client, "{},{},{},{}\n".format(nxt, self.mode, self.run, self.where).encode())
         for i in range(0, len(out), 20):
-            client.sendall((("\n" if i else "") + "\n".join(out[i:i + 20])).encode())
+            if not send(client, (("\n" if i else "") + "\n".join(out[i:i + 20])).encode()):
+                return
+
+
+def send(client, data):
+    """Send all of data. On the ESP32 one send() can take only part of it, or fail
+    with EAGAIN while the WiFi buffer is full - sendall() then silently cut the
+    page short. Returns False if the browser stopped taking data."""
+    mv = memoryview(data)
+    deadline = time.ticks_add(time.ticks_ms(), SEND_TIMEOUT_MS)
+    while mv:
+        try:
+            n = client.send(mv[:1024])
+        except OSError as e:
+            if e.args[0] not in (11, 110, 116):    # EAGAIN, ETIMEDOUT (both numberings)
+                return False
+            n = 0
+        if n:
+            mv = mv[n:]
+        elif time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+            return False
+        else:
+            time.sleep_ms(5)
+    return True
 
 
 class Ring:
@@ -1185,6 +1209,7 @@ else if (mode === "scan") drawScan();
 requestAnimationFrame(frame);
 }
 S = fresh();
+document.getElementById("where").textContent = "page loaded, waiting for data ...";
 poll(); setInterval(poll, POLL_MS);
 requestAnimationFrame(frame);
 </script>
@@ -1192,5 +1217,8 @@ requestAnimationFrame(frame);
 </html>
 '''
 
+
+PAGE_BYTES = PAGE_HTML.encode()
+PAGE_HTML = None
 
 main()
