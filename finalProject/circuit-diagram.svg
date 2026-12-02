@@ -135,7 +135,7 @@
     <text x="60" y="755">1. ECHO is a 5 V signal: never wire it straight to GPIO18. R1 (1 kΩ) + R2 (2 kΩ) divide it to 5 × 2/3 ≈ 3.3 V.</text>
     <text x="60" y="780">2. The servo takes its power from the external 5 V battery, not the ESP32, so it can't brown out or reset the board.</text>
     <text x="75" y="800">Join the battery − to the ESP32 GND, or the GPIO21 signal has no reference.</text>
-    <text x="60" y="825">3. Each LED gets its own 330 Ω. Red (NEAR, &lt; 20 cm) on GPIO5 and green (FAR, &gt; 25 cm) on GPIO6, so the code can drive them separately.</text>
+    <text x="60" y="825">3. Each LED gets its own 330 Ω. Red (NEAR, &lt; 15 cm) on GPIO5 and green (FAR, &gt; 17 cm) on GPIO6, so the code can drive them separately.</text>
     <text x="60" y="850">4. HC-SR04 VCC comes from the ESP32 5V/VBUS pin (USB power). TRIG on GPIO17 works fine with 3.3 V.</text>
     <text x="60" y="875">5. Optional: a 470–1000 µF capacitor across the battery +/− near the servo smooths current spikes when it moves.</text>
     <text x="60" y="895" fill="#555">Parts: ESP32-S3, HC-SR04, servo + arm, 2× LED (red, green), 2× 330 Ω, 1 kΩ, 2 kΩ, external 5 V battery, breadboard, jumpers.</text>

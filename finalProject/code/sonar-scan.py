@@ -11,13 +11,13 @@
 #   CHANGE_CM closer than its baseline (or echoes where the baseline had none)
 #   is logged as "changed": something is there that wasn't before.
 #
-# THE TARGET AND THE BOUNDARY (same 20/25 cm as MVI.py, in every direction)
+# THE TARGET AND THE BOUNDARY (same 15/17 cm as MVI.py, in every direction)
 #   At the end of each sweep the closest changed angle is the target: its
 #   angle and distance are logged. That distance goes through the same NEAR/FAR
 #   hysteresis as MVI.py, once per sweep:
 #
-#       FAR   -- target < 20 cm (NEAR_CM) ---> NEAR   red on,   crossing +1 + its angle
-#       NEAR  -- target > 25 cm (FAR_CM)  ---> FAR    green on, crossing -1 + its angle,
+#       FAR   -- target < 15 cm (NEAR_CM) ---> NEAR   red on,   crossing +1 + its angle
+#       NEAR  -- target > 17 cm (FAR_CM)  ---> FAR    green on, crossing -1 + its angle,
 #                                                     dwell_ms (time spent NEAR)
 #   A sweep with no changed angle means the target is gone: that counts as FAR.
 #   Because the boundary is only checked once per sweep, crossing times and
@@ -93,8 +93,8 @@ SCAN_MAX_CM = 45        # arena diagonal from the sensor + margin
 SOUND_CM_PER_US = 0.0343
 BASELINE_SWEEPS = 2     # sweeps of the EMPTY arena used as the baseline
 CHANGE_CM = 5           # this much closer than baseline -> changed (set from the spread)
-NEAR_CM = 20            # target closer than this -> NEAR (red on)
-FAR_CM = 25             # target further than this -> FAR again (20 + 5 cm margin)
+NEAR_CM = 15            # target closer than this -> NEAR (red on)
+FAR_CM = 17             # target further than this -> FAR again (15 + 2 cm margin)
 MIN_PULSE_US = 500      # pulse width the servo reads as 0 degrees
 MAX_PULSE_US = 2500     # pulse width the servo reads as 180 degrees
 LOG_REJECTED = False    # True -> also log every single bad ping

@@ -113,28 +113,24 @@ class Web:
         self.mode = None
         self.next_mode = None
         self.stopping = False
-        self.lines = []                        # (seq, line)
-        self.sticky = []
+        self.lines = Ring(BUFFER_LINES)        # allocated once: no big blocks later
+        self.sticky = Ring(STICKY_LINES)
 
     def start(self, mode):
         self.mode = mode
         self.run = time.ticks_ms()             # unique per run, also across re-Runs
-        self.lines = []
-        self.sticky = []
+        self.lines.clear()
+        self.sticky.clear()
         self.next_mode = None
         self.stopping = False
 
     def log(self, line):
-        entry = (self.seq, line)
+        seq = self.seq
         self.seq += 1
-        self.lines.append(entry)
-        if len(self.lines) > BUFFER_LINES + 50:
-            del self.lines[:-BUFFER_LINES]
+        self.lines.add(seq, line)
         parts = line.split(",")
-        if len(parts) == 3 and any(parts[1].startswith(p) for p in STICKY):
-            self.sticky.append(entry)
-            if len(self.sticky) > STICKY_LINES + 50:
-                del self.sticky[:-STICKY_LINES]
+        if len(parts) == 3 and any(parts[1].startswith(p) for p in STICKY):   # MicroPython: no tuple arg
+            self.sticky.add(seq, line)
 
     def poll(self):
         """Answer whatever browser requests are waiting. Never blocks for long."""
@@ -168,7 +164,7 @@ class Web:
             for i in range(0, len(PAGE_HTML), 1024):
                 client.sendall(PAGE_HTML[i:i + 1024].encode())
         elif path == "/data":
-            self.reply(client, self.data(int(args.get("since", "0") or 0)))
+            self.send_data(client, int(args.get("since", "0") or 0))
         elif path == "/mode" and args.get("m") in MODES:
             self.next_mode = args["m"]
             self.reply(client, "ok")
@@ -180,22 +176,63 @@ class Web:
                        b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
         client.sendall(body.encode())
 
-    def data(self, since):
-        """Header line 'next_seq,mode,run,where', then every log line from since on."""
-        first = self.lines[0][0] if self.lines else self.seq
-        out = [line for s, line in self.sticky if since <= s < first]
-        out += [line for s, line in self.lines if s >= since]
-        nxt = self.seq
-        if len(out) > MAX_REPLY_LINES:
-            out = out[:MAX_REPLY_LINES]
-            nxt = self.next_after(since, MAX_REPLY_LINES)
-        return "{},{},{},{}\n".format(nxt, self.mode, self.run, self.where) + "\n".join(out)
+    def send_data(self, client, since):
+        """Header line 'next_seq,mode,run,where', then every log line from since on.
+        Sent in small pieces so no single big string has to be allocated."""
+        out = []
+        first = self.lines.first_seq(self.seq)
+        last = self.sticky.collect(since, first, out, MAX_REPLY_LINES)
+        last2 = self.lines.collect(since, self.seq, out, MAX_REPLY_LINES)
+        if last2 is not None:
+            last = last2
+        nxt = last + 1 if last is not None and len(out) >= MAX_REPLY_LINES else self.seq
+        client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                       b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+        client.sendall("{},{},{},{}\n".format(nxt, self.mode, self.run, self.where).encode())
+        for i in range(0, len(out), 20):
+            client.sendall((("\n" if i else "") + "\n".join(out[i:i + 20])).encode())
 
-    def next_after(self, since, n):
-        """The seq to ask for next after sending n lines starting at since."""
-        first = self.lines[0][0] if self.lines else self.seq
-        seqs = [s for s, _ in self.sticky if since <= s < first] + [s for s, _ in self.lines if s >= since]
-        return seqs[n - 1] + 1
+
+class Ring:
+    """Fixed-size log buffer. Its lists are made once at start, so logging never
+    needs a new big block of memory (a growing list did -> MemoryError)."""
+
+    def __init__(self, size):
+        self.size = size
+        self.seqs = [0] * size
+        self.text = [""] * size
+        self.count = 0                         # lines ever added since clear()
+
+    def clear(self):
+        for i in range(self.size):
+            self.text[i] = ""                  # let the old strings be freed
+        self.count = 0
+
+    def add(self, seq, line):
+        i = self.count % self.size
+        self.seqs[i] = seq
+        self.text[i] = line
+        self.count += 1
+
+    def first_seq(self, default):
+        """Seq of the oldest line still kept (default if empty)."""
+        if not self.count:
+            return default
+        return self.seqs[self.count % self.size] if self.count > self.size else self.seqs[0]
+
+    def collect(self, lo, hi, out, limit):
+        """Append, oldest first, lines with lo <= seq < hi until out holds limit lines.
+        Returns the seq of the last line appended, or None."""
+        last = None
+        for k in range(max(0, self.count - self.size), self.count):
+            if len(out) >= limit:
+                break
+            i = k % self.size
+            s = self.seqs[i]
+            if lo <= s < hi:
+                out.append(self.text[i])
+                last = s
+        return last
 
 
 web = None
@@ -215,6 +252,7 @@ def run(mode):
     web.start(mode)
     _print("# running {}".format(mode))
     source = {"ruler": RULER_SRC, "assay": ASSAY_SRC, "scan": SCAN_SRC}[mode]
+    gc.collect()                               # free the last mode before compiling the next
     try:
         exec(source, {"__name__": "__main__", "print": board_print})
     except KeyboardInterrupt:
@@ -334,8 +372,8 @@ TRIG_PIN = 17
 ECHO_PIN = 18
 RED_PIN = 5             # on while NEAR
 GREEN_PIN = 6           # on while FAR
-NEAR_CM = 20            # closer than this -> NEAR (red on)
-FAR_CM = 25             # further than this -> FAR again (20 + 5 cm margin)
+NEAR_CM = 15            # closer than this -> NEAR (red on)
+FAR_CM = 17             # further than this -> FAR again (15 + 2 cm margin)
 CONFIRM_N = 2           # good readings in a row needed to change state
 PING_EVERY_MS = 100     # ≥60 ms so the last echo dies out before the next ping
 ECHO_TIMEOUT_US = 30000 # ≈5 m round trip
@@ -346,9 +384,9 @@ MAX_CM = ARENA_DEPTH_CM + ARENA_MARGIN_CM
 SOUND_CM_PER_US = 0.0343
 PRINT_DISTANCE = True   # False -> only crossings, dwell and rejections
 CALIB_N = 10            # good readings used for calibration
-CALIB_CM = 30.0         # true distance of the calibration object
+CALIB_CM = 20.0         # true distance of the calibration object (FAR side)
 CALIB_MAX_OFFSET_CM = 5 # warn if the sensor is off by more than this
-CALIB_TOL_CM = 10       # calibration readings further than this from CALIB_CM are rejected
+CALIB_TOL_CM = 5        # calibration readings further than this from CALIB_CM are rejected
 MAX_JUMP_CM = 10        # bigger change between two pings = implausible (≈1 m/s at 100 ms)
 
 from machine import Pin, time_pulse_us
@@ -575,8 +613,8 @@ SCAN_MAX_CM = 45        # arena diagonal from the sensor + margin
 SOUND_CM_PER_US = 0.0343
 BASELINE_SWEEPS = 2     # sweeps of the EMPTY arena used as the baseline
 CHANGE_CM = 5           # this much closer than baseline -> changed (set from the spread)
-NEAR_CM = 20            # target closer than this -> NEAR (red on)
-FAR_CM = 25             # target further than this -> FAR again (20 + 5 cm margin)
+NEAR_CM = 15            # target closer than this -> NEAR (red on)
+FAR_CM = 17             # target further than this -> FAR again (15 + 2 cm margin)
 MIN_PULSE_US = 500      # pulse width the servo reads as 0 degrees
 MAX_PULSE_US = 2500     # pulse width the servo reads as 180 degrees
 LOG_REJECTED = False    # True -> also log every single bad ping
@@ -833,7 +871,7 @@ background: var(--card); color: var(--ink); min-width: 0; flex: 1 1 220px; }
 </div>
 </main>
 <main id="assay" class="two hidden">
-<div class="card"><h2>Distance over time · 20 / 25 cm boundary</h2><canvas id="chart"></canvas></div>
+<div class="card"><h2>Distance over time · 15 / 17 cm boundary</h2><canvas id="chart"></canvas></div>
 <div class="card"><h2>Comfort room · grows with time spent NEAR</h2><canvas id="room"></canvas></div>
 </main>
 <main id="scan" class="two hidden">
@@ -847,7 +885,7 @@ background: var(--card); color: var(--ink); min-width: 0; flex: 1 1 220px; }
 </footer>
 <script>
 "use strict";
-const NEAR_CM = 20, FAR_CM = 25, SCAN_MAX_CM = 45, ASSAY_WINDOW_S = 30, PATH_LEN = 15;
+const NEAR_CM = 15, FAR_CM = 17, SCAN_MAX_CM = 45, ASSAY_WINDOW_S = 30, PATH_LEN = 15;
 const MOUSE = { sniff: 1.5, couch: 4, curl: 8, sleep: 15 };   // dwell (s) for each mouse stage
 const RULER_TOL_CM = 1, RULER_WINDOW = 10, POLL_MS = 500, MAX_KEEP = 40000;
 let since = 0, run = -1, mode = null, S = null, busy = false, started = null;

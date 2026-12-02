@@ -1,4 +1,4 @@
-# MVI.py  -  Final project (Group 7) · step 2 (M2 / MVI)  ·  20/25 cm boundary
+# MVI.py  -  Final project (Group 7) · step 2 (M2 / MVI)  ·  15/17 cm boundary
 # =============================================================================
 # WHAT IT DOES
 #   Builds on sonar-distance.py: same pings, same rejection of bad readings,
@@ -7,19 +7,19 @@
 #
 # THE BOUNDARY (hysteresis)
 #
-#       FAR   -- distance < 20 cm (NEAR_CM) ---> NEAR   red on,   log crossing +1 (approach)
-#       NEAR  -- distance > 25 cm (FAR_CM)  ---> FAR    green on, log crossing -1 (withdrawal)
+#       FAR   -- distance < 15 cm (NEAR_CM) ---> NEAR   red on,   log crossing +1 (approach)
+#       NEAR  -- distance > 17 cm (FAR_CM)  ---> FAR    green on, log crossing -1 (withdrawal)
 #                                                       and dwell_ms (time spent NEAR)
 #
-#   Between 20 and 25 cm nothing changes. That 5 cm gap stops the state
+#   Between 15 and 17 cm nothing changes. That 2 cm gap stops the state
 #   flickering when the target sits right on the boundary and the readings
 #   jitter. Set the gap from the spread you measure in the ruler check.
 #   A change also needs CONFIRM_N good readings in a row on the new side,
 #   so one stray ping can't make a crossing.
 #
 # CALIBRATION (first CALIB_N good readings)
-#   Before starting, place an object at exactly CALIB_CM (30 cm) from the
-#   sensor (FAR side, so the run starts FAR). Both LEDs stay on while the first CALIB_N good readings are taken.
+#   Before starting, place an object at exactly CALIB_CM (20 cm, FAR side, so the run starts FAR) from
+#   the sensor. Both LEDs stay on while the first CALIB_N good readings are taken.
 #   The median of those readings is compared with CALIB_CM; the difference
 #   becomes an offset that is subtracted from every later reading. The spread
 #   (max - min) is printed too: use it to choose the NEAR/FAR gap.
@@ -34,7 +34,7 @@
 #                               ARENA_MARGIN_CM. Nothing can be further than the
 #                               far wall, so a longer echo is a reflection.
 #     calib_implausible         during calibration, further than CALIB_TOL_CM
-#                               from CALIB_CM (object not really at 30 cm)
+#                               from CALIB_CM (object not really at 20 cm)
 #     jump                      more than MAX_JUMP_CM away from the last
 #                               accepted reading. A hand can't move that far in
 #                               one ping (PING_EVERY_MS), so it's usually an
@@ -49,8 +49,8 @@
 #   HC-SR04 ECHO --[ 1 kΩ ]--+------ GPIO18     (never wire ECHO straight in)
 #                         [ 2 kΩ ]
 #                           GND
-#   GPIO5 ---[ 330 Ω ]--- red LED   --- GND      (on while NEAR, < 20 cm)
-#   GPIO6 ---[ 330 Ω ]--- green LED --- GND      (on while FAR,  > 25 cm)
+#   GPIO5 ---[ 330 Ω ]--- red LED   --- GND      (on while NEAR, < 15 cm)
+#   GPIO6 ---[ 330 Ω ]--- green LED --- GND      (on while FAR,  > 17 cm)
 #   LEDs: long leg (anode) toward the resistor, short leg (cathode) to GND.
 #
 # OUTPUT (CSV, paste into a file on the laptop)
@@ -69,8 +69,8 @@ ECHO_PIN = 18
 RED_PIN = 5             # on while NEAR
 GREEN_PIN = 6           # on while FAR
 # SETTINGS
-NEAR_CM = 20            # closer than this -> NEAR (red on)
-FAR_CM = 25             # further than this -> FAR again (20 + 5 cm margin)
+NEAR_CM = 15            # closer than this -> NEAR (red on)
+FAR_CM = 17             # further than this -> FAR again (15 + 2 cm margin)
 CONFIRM_N = 2           # good readings in a row needed to change state
 PING_EVERY_MS = 100     # ≥60 ms so the last echo dies out before the next ping
 ECHO_TIMEOUT_US = 30000 # ≈5 m round trip
@@ -83,9 +83,9 @@ MAX_CM = ARENA_DEPTH_CM + ARENA_MARGIN_CM
 SOUND_CM_PER_US = 0.0343
 PRINT_DISTANCE = True   # False -> only crossings, dwell and rejections
 CALIB_N = 10            # good readings used for calibration
-CALIB_CM = 30.0         # true distance of the calibration object
+CALIB_CM = 20.0         # true distance of the calibration object (FAR side)
 CALIB_MAX_OFFSET_CM = 5 # warn if the sensor is off by more than this
-CALIB_TOL_CM = 10       # calibration readings further than this from CALIB_CM are rejected
+CALIB_TOL_CM = 5        # calibration readings further than this from CALIB_CM are rejected
 MAX_JUMP_CM = 10        # bigger change between two pings = implausible (≈1 m/s at 100 ms)
 # =============================================================================
 

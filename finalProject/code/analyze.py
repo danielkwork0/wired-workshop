@@ -8,7 +8,7 @@
 #   Prints one line per visit (approach -> withdrawal) and a summary, then
 #   saves a figure next to the log (<log>.png).
 #
-#   MVI.py log:        distance over time with the 20/25 cm boundary, NEAR
+#   MVI.py log:        distance over time with the 15/17 cm boundary, NEAR
 #                      visits shaded, closest distance and dwell per visit.
 #                      Closest distance uses a SMOOTH_N-reading moving median,
 #                      so one stray ping can't set it.
@@ -33,8 +33,8 @@ import math
 import statistics
 import sys
 
-NEAR_CM = 20            # must match the board script
-FAR_CM = 25
+NEAR_CM = 15            # must match the board script
+FAR_CM = 17
 SMOOTH_N = 3            # moving-median window for closest distance (MVI logs)
 
 
