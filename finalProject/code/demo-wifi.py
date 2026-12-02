@@ -23,22 +23,15 @@
 #   every power-up.
 #
 # NETWORK
-#   1. If SSID below is filled in, the board joins that network and the page is
-#      at  http://group7.local/  or at the IP printed in the terminal.
-#      It must be 2.4 GHz, and the network must let devices talk to each other
-#      (many campus/venue networks don't - see 2).
-#   2. If SSID is empty, or joining fails, the board makes ITS OWN network:
-#      join "group7-sonar" (password below) and open  http://192.168.4.1/
-#      This works at any venue. Recommended for the demo.
-#   At start the green LED blinks 3x when it joined your network, the red LED
-#   3x when it made its own.
+#   The board joins SSID below; the page is at the IP printed in the terminal.
+#   The phone/laptop must be on the same network. The network must be 2.4 GHz
+#   and must let devices talk to each other.
+#   Green LED blinks 3x when joined. If joining fails, the red LED blinks 3x,
+#   the terminal says why (wrong password, network not found, ...) and stops.
 #
-# WIFI CONFIGURATION  ->  fill these in (or leave SSID empty for the board's own network)
-SSID = ""
-PASSWORD = ""
-AP_SSID = "group7-sonar"
-AP_PASSWORD = "sonar2026"   # at least 8 characters
-HOSTNAME = "group7"         # -> http://group7.local/ when joined to SSID
+# WIFI CONFIGURATION
+SSID = "ESP32-workshop"
+PASSWORD = "GondaWorkshops2026"
 # SETTINGS
 DEFAULT_MODE = "assay"
 CONNECT_TIMEOUT_S = 15
@@ -74,31 +67,43 @@ def blink(pin, n):
         time.sleep_ms(150)
 
 
+def wifi_status_name(code):
+    for name in ("STAT_WRONG_PASSWORD", "STAT_NO_AP_FOUND", "STAT_CONNECT_FAIL",
+                 "STAT_HANDSHAKE_TIMEOUT", "STAT_BEACON_TIMEOUT", "STAT_ASSOC_FAIL",
+                 "STAT_CONNECTING", "STAT_IDLE", "STAT_GOT_IP"):
+        if getattr(network, name, None) == code:
+            return name[5:].lower()
+    return "code {}".format(code)
+
+
 def connect():
-    """Join SSID, or make our own network. Returns (ip, description)."""
-    try:
-        network.hostname(HOSTNAME)
-    except AttributeError:
-        pass                                   # older firmware: no .local name
+    """Join SSID. Returns (ip, description); raises with the reason if it can't."""
+    network.WLAN(network.AP_IF).active(False)  # an access point left on from an
+                                               # older run can block joining
     sta = network.WLAN(network.STA_IF)
-    if SSID:
-        sta.active(True)
-        _print("joining '{}' ...".format(SSID))
-        sta.connect(SSID, PASSWORD)
-        deadline = time.ticks_add(time.ticks_ms(), CONNECT_TIMEOUT_S * 1000)
-        while not sta.isconnected() and time.ticks_diff(deadline, time.ticks_ms()) > 0:
-            time.sleep_ms(250)
-        if sta.isconnected():
-            blink(GREEN_PIN, 3)
-            return sta.ifconfig()[0], "wifi " + SSID
-        _print("could not join '{}' - making our own network instead".format(SSID))
-        sta.disconnect()
+    sta.active(False)                          # start clean: the board is not reset
+    time.sleep_ms(200)                         # between Runs, an old attempt may hang
+    sta.active(True)
+
+    found = [n for n in sta.scan() if n[0] == SSID.encode()]
+    if found:
+        _print("'{}' found: channel {}, signal {} dBm".format(SSID, found[0][2], found[0][3]))
+    else:
+        _print("'{}' NOT found in a scan - only 2.4 GHz networks are visible; "
+               "check the name (case matters)".format(SSID))
+
+    _print("joining '{}' ...".format(SSID))
+    sta.connect(SSID, PASSWORD)
+    deadline = time.ticks_add(time.ticks_ms(), CONNECT_TIMEOUT_S * 1000)
+    while not sta.isconnected() and time.ticks_diff(deadline, time.ticks_ms()) > 0:
+        time.sleep_ms(250)
+    if sta.isconnected():
+        blink(GREEN_PIN, 3)
+        return sta.ifconfig()[0], "wifi " + SSID
+    reason = wifi_status_name(sta.status())
     sta.active(False)
-    ap = network.WLAN(network.AP_IF)
-    ap.active(True)
-    ap.config(essid=AP_SSID, password=AP_PASSWORD, authmode=network.AUTH_WPA2_PSK)
     blink(RED_PIN, 3)
-    return ap.ifconfig()[0], "own network " + AP_SSID
+    raise OSError("could not join '{}': {}".format(SSID, reason))
 
 
 class Web:
@@ -116,6 +121,11 @@ class Web:
         self.stopping = False
         self.lines = Ring(BUFFER_LINES)        # allocated once: no big blocks later
         self.sticky = Ring(STICKY_LINES)
+        self.buf = bytearray(512)              # every request is read into this
+        try:
+            self.page = memoryview(PAGE_HTML)  # type: ignore  # MicroPython: the page's own bytes, no copy
+        except TypeError:
+            self.page = PAGE_HTML.encode()     # other firmware: one copy, made now
 
     def start(self, mode):
         self.mode = mode
@@ -142,7 +152,8 @@ class Web:
                 return
             try:
                 client.setblocking(True)
-                client.settimeout(0.5)
+                client.settimeout(3)           # the 22 KB page needs time on a slow phone
+                gc.collect()                   # tidy the heap before answering
                 self.handle(client)
             except OSError:
                 pass
@@ -150,7 +161,14 @@ class Web:
                 client.close()
 
     def handle(self, client):
-        request = client.recv(1536).decode()
+        # Read into the buffer made once at start: a new 1.5 KB block per
+        # request failed once the heap was fragmented (MemoryError).
+        n = client.readinto(self.buf)
+        if not n:
+            return
+        raw = bytes(memoryview(self.buf)[:n])  # only what arrived (≤ 512 bytes)
+        end = raw.find(b"\r\n")
+        request = raw[:end if end >= 0 else n].decode()   # request line only
         parts = request.split(" ")
         target = parts[1] if len(parts) > 1 else "/"
         path, _, query = target.partition("?")
@@ -162,7 +180,7 @@ class Web:
         if path == "/":
             send(client, b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
                          b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
-            if not send(client, PAGE_BYTES):
+            if not send(client, self.page):
                 _print("# page not fully sent - reload the browser")
         elif path == "/data":
             self.send_data(client, int(args.get("since", "0") or 0))
@@ -303,8 +321,6 @@ def main():
     web = Web(where)
     _print("")
     _print("dashboard on {}:  http://{}/".format(where, ip))
-    if SSID and where.startswith("wifi"):
-        _print("            or:  http://{}.local/".format(HOSTNAME))
     _print("")
     mode = saved_mode()
     try:
@@ -1217,8 +1233,5 @@ requestAnimationFrame(frame);
 </html>
 '''
 
-
-PAGE_BYTES = PAGE_HTML.encode()
-PAGE_HTML = None
 
 main()
