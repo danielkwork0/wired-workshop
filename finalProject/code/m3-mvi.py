@@ -1,4 +1,4 @@
-# MVI.py  -  Final project (Group 7) · step 2 (M2 / MVI)  ·  15/17 cm boundary
+# m3-mvi.py  -  Final project (Group 7) · M3 (MVI)  ·  15/17 cm boundary
 # =============================================================================
 # WHAT IT DOES
 #   Builds on sonar-distance.py: same pings, same rejection of bad readings,

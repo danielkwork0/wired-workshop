@@ -1,0 +1,40 @@
+{
+    // Demo (Group 7) - finalProject/code
+    //   M3  m3-mvi.py: board only. Open it and press MicroPico Run (output in the terminal).
+    //   M4  "Demo M4: sonar map"  - opens the live sonar map in the browser
+    //   M5  "Demo M5: dashboard"  - opens the live dashboard in the browser
+    //   Both start finalProject/code/demo-server.py hidden in the background (it reads the
+    //   board's second USB-C port and stops 30 s after the page is closed). The board runs
+    //   m4-sonar.py for both. With m4-sonar.py open: Ctrl+Alt+S = M4, Ctrl+Alt+D = M5
+    //   (each also presses MicroPico Run).
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Demo M4: sonar map",
+            "type": "process",
+            "command": "python",
+            "args": ["${workspaceFolder}/finalProject/code/demo-server.py", "m4"],
+            "presentation": { "reveal": "silent", "close": true },
+            "problemMatcher": []
+        },
+        {
+            "label": "Demo M5: dashboard",
+            "type": "process",
+            "command": "python",
+            "args": ["${workspaceFolder}/finalProject/code/demo-server.py", "m5"],
+            "presentation": { "reveal": "silent", "close": true },
+            "problemMatcher": [],
+            "group": { "kind": "build", "isDefault": true }
+        },
+        {
+            "label": "Demo M5: dashboard with simulated board (no hardware)",
+            "type": "shell",
+            "command": "try { Start-Process chrome -ArgumentList '\"file:///${workspaceFolder}/finalProject/code/m5-dashboard.html?sim=5\"' -ErrorAction Stop } catch { Start-Process msedge -ArgumentList '\"file:///${workspaceFolder}/finalProject/code/m5-dashboard.html?sim=5\"' }",
+            "options": {
+                "shell": { "executable": "powershell.exe", "args": ["-NoProfile", "-Command"] }
+            },
+            "presentation": { "reveal": "never", "close": true },
+            "problemMatcher": []
+        }
+    ]
+}

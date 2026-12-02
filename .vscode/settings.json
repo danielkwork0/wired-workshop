@@ -11,5 +11,8 @@
         "~/.micropico-stubs/included"
     ],
     "micropico.syncFolder": "",
-    "micropico.openOnStart": true
+    "micropico.openOnStart": true,
+    // The board has two USB ports: MicroPico must use the native one (COM3).
+    // COM5 is the data port that m4-map.html reads.
+    "micropico.manualComDevice": "COM3"
 }

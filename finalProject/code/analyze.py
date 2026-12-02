@@ -1,14 +1,14 @@
-# analyze.py  -  Final project (Group 7) · step 4 (M3)  ·  runs on the LAPTOP, not the board
+# analyze.py  -  Final project (Group 7)  ·  runs on the LAPTOP, not the board
 # =============================================================================
 # WHAT IT DOES
-#   Reads a saved log from MVI.py or sonar-scan.py and answers the question:
+#   Reads a saved log from m3-mvi.py or sonar-scan.py and answers the question:
 #   how often does the target approach and withdraw, how close does it get,
 #   how long does it stay, and (scan logs) where is it?
 #
 #   Prints one line per visit (approach -> withdrawal) and a summary, then
 #   saves a figure next to the log (<log>.png).
 #
-#   MVI.py log:        distance over time with the 15/17 cm boundary, NEAR
+#   m3-mvi.py log:        distance over time with the 15/17 cm boundary, NEAR
 #                      visits shaded, closest distance and dwell per visit.
 #                      Closest distance uses a SMOOTH_N-reading moving median,
 #                      so one stray ping can't set it.

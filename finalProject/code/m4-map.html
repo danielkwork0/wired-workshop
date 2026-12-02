@@ -1,0 +1,583 @@
+<!doctype html>
+<!--
+  m4-map.html  -  Final project (Group 7) · M4 sonar map  ·  opens in the browser on the LAPTOP
+  =============================================================================
+  WHAT IT DOES
+    Live sonar map of the arena. The board runs m4-sonar.py from MicroPico and
+    sends every line it prints out of its SECOND USB-C port. This page reads
+    that port straight from the browser (Web Serial - Chrome / Edge only, no
+    Python, no terminal) and draws, as the lines arrive:
+      - the beam sweeping (shaded ±15°), the current sweep, the previous one faded
+      - the EMPTY-arena baseline (grey), angles flagged "changed" (orange)
+      - the target (star): red while NEAR, green while FAR
+      - the NEAR / FAR rings, state, approaches, withdrawals, last dwell
+    "Download CSV" saves the run for analyze.py. "Open saved run" replays a CSV.
+
+  HOW TO RUN
+    1. Plug BOTH USB-C ports of the board into the laptop.
+    2. In VS Code open m4-sonar.py and press MicroPico's Run.
+    3. Double-click this file (or right-click > Open with > Chrome / Edge).
+    4. Click "Connect board" and pick the board's SECOND port (CP210x / CH34x /
+       "USB to UART"), not MicroPico's port.
+    5. Keep the arena EMPTY for the baseline sweeps, then place the target.
+    6. Stop with MicroPico's Stop, then "Download CSV".
+    The rings and limits (NEAR_CM, FAR_CM, SCAN_MAX_CM, BASELINE_SWEEPS) come
+    from the board itself, so change them in m4-sonar.py only.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sonar Map</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --ink: #1d2330; --muted: #677084; --line: #dde1e8;
+    --grid: #d3d8e0; --blue: #2563eb; --grey: #8a919e; --orange: #f08c00;
+    --near: #d62828; --far: #2b9348; --beam: rgba(37, 99, 235, 0.13); --accent: #2563eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --card: #1b2029; --ink: #e8ebf0; --muted: #98a0b0; --line: #2c3340;
+      --grid: #343c4a; --blue: #5b8def; --grey: #8b93a3; --orange: #ffa94d;
+      --near: #ff5c5c; --far: #4cc472; --beam: rgba(91, 141, 239, 0.16); --accent: #5b8def;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+           padding: 12px 16px; background: var(--card); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0 auto 0 0; }
+  .pill { font-size: 13px; padding: 3px 10px; border-radius: 999px; background: var(--line); color: var(--muted); }
+  .pill.on { background: color-mix(in srgb, var(--far) 18%, transparent); color: var(--far); }
+  button, .file { font: inherit; font-size: 14px; padding: 7px 14px; border-radius: 8px; cursor: pointer;
+                  border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  .file input { display: none; }
+  label.check { font-size: 13px; color: var(--muted); display: flex; gap: 5px; align-items: center; }
+  select { font: inherit; font-size: 13px; padding: 4px; border-radius: 6px; border: 1px solid var(--line);
+           background: var(--card); color: var(--ink); }
+  main { max-width: 1150px; margin: 0 auto; padding: 16px; display: grid; gap: 16px;
+         grid-template-columns: minmax(0, 1fr) 320px; align-items: start; }
+  @media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  #banner { font-size: 24px; font-weight: 700; text-align: center; margin: 2px 0 6px; }
+  #map { width: 100%; display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; justify-content: center; font-size: 12.5px; color: var(--muted); }
+  .legend span::before { content: ""; display: inline-block; width: 14px; height: 3px; margin-right: 6px;
+                         vertical-align: middle; background: var(--c); border-top: 2px var(--s, solid) var(--c); }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stat { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat small { color: var(--muted); font-size: 12px; }
+  .side { display: grid; gap: 16px; align-content: start; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  #note { font-size: 14px; color: var(--muted); text-align: center; min-height: 1.4em; }
+  #log { height: 260px; overflow: auto; margin: 0; font: 12px/1.5 ui-monospace, Consolas, monospace;
+         color: var(--muted); white-space: pre; }
+  #log .c { color: var(--accent); }
+  #log .x { color: var(--near); font-weight: 600; }
+  #help { display: none; border-left: 4px solid var(--near); }
+  #help.show { display: block; }
+  ol { margin: 4px 0 0; padding-left: 20px; } li { margin: 2px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>M4 · Sonar map · Group 7</h1> <a href="/m5" id="tom5" style="font-size:13px">→ M5 dashboard</a>
+  <span id="status" class="pill">not connected</span>
+  <button id="connect" class="primary">Connect board</button>
+  <button id="disconnect" disabled>Disconnect</button>
+  <label class="check" title="Also list MicroPico's port and unknown chips">
+    <input type="checkbox" id="allports"> all ports</label>
+  <label class="file">Open saved run<input type="file" id="open" accept=".csv,.txt"></label>
+  <select id="speed" title="Replay speed">
+    <option value="1">1×</option><option value="5" selected>5×</option>
+    <option value="20">20×</option><option value="0">instant</option>
+  </select>
+  <button id="download" disabled>Download CSV</button>
+  <label class="check" title="Tick if servo 0° points LEFT when you stand behind the sensor">
+    <input type="checkbox" id="mirror"> mirror</label>
+</header>
+
+<main>
+  <section class="card">
+    <div id="banner">not connected</div>
+    <canvas id="map"></canvas>
+    <div id="note"></div>
+    <div class="legend">
+      <span style="--c: var(--near); --s: dashed">NEAR ring</span>
+      <span style="--c: var(--far); --s: dashed">FAR ring</span>
+      <span style="--c: var(--grey)">empty arena</span>
+      <span style="--c: var(--blue)">this sweep</span>
+      <span style="--c: var(--orange)">changed</span>
+      <span style="--c: var(--near)">target ★ (red NEAR / green FAR)</span>
+    </div>
+  </section>
+
+  <div class="side">
+    <section id="help" class="card">
+      <h2>Can't connect from this browser</h2>
+      <div id="helptext"></div>
+    </section>
+    <section class="card">
+      <h2>Run</h2>
+      <div class="stats">
+        <div class="stat"><small>sweep</small><b id="s-sweep">–</b></div>
+        <div class="stat"><small>target</small><b id="s-target">–</b></div>
+        <div class="stat"><small>approaches</small><b id="s-app">0</b></div>
+        <div class="stat"><small>withdrawals</small><b id="s-wd">0</b></div>
+        <div class="stat"><small>last dwell</small><b id="s-dwell">–</b></div>
+        <div class="stat"><small>lines</small><b id="s-lines">0</b></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Board output</h2>
+      <pre id="log"></pre>
+    </section>
+    <section class="card">
+      <h2>How to start</h2>
+      <ol>
+        <li>Plug in <b>both</b> USB-C ports of the board.</li>
+        <li>VS Code: open <code>m4-sonar.py</code>, press <b>Ctrl+Alt+S</b> – this map opens and the board starts.</li>
+        <li>Keep the arena empty for the baseline sweeps.</li>
+        <li>MicroPico <b>Stop</b>. The run is saved as <code>scan-…csv</code> next to <code>m4-sonar.py</code>.</li>
+      </ol>
+    </section>
+  </div>
+</main>
+
+<script>
+// ---------------------------------------------------------------- settings
+const BAUD = 115200;                 // must match DATA_BAUD in m4-sonar.py
+const BEAM_HALF_DEG = 15;            // HC-SR04 beam half-width, for the shaded beam
+const BRIDGE_VIDS = [0x10C4, 0x1A86, 0x0403];   // CP210x, CH34x, FTDI: the second port
+const LOG_LINES = 300;               // lines kept in the "Board output" box
+// defaults until the board sends its config_ lines
+const cfg = { near_cm: 15, far_cm: 17, max_cm: 45, baseline_sweeps: 2 };
+
+// ---------------------------------------------------------------- state
+let S, lines = [];
+function resetState() {
+  S = { sweep: -1, current: new Map(), previous: new Map(), baseline: new Map(),
+        changed: new Set(), beam: null, targetAngle: NaN, targetCm: NaN, state: "far",
+        approaches: 0, withdrawals: 0, lastDwell: null, note: "", connected: false };
+  lines = [];
+  $("log").textContent = "";
+}
+
+function num(v) { const x = parseFloat(v); return Number.isFinite(x) ? x : NaN; }
+
+function feed(raw) {
+  const line = raw.replace(/\r$/, "").trim();
+  if (!line) return;
+  const p = line.split(",");
+  const key = p.length === 3 ? p[1] : "";
+  // config lines come first on every Run: if a sweep was already drawn, a new run started
+  if (key.startsWith("config_") && S.sweep >= 0) {
+    const was = S.connected; resetState(); S.connected = was;
+    logLine("# --- new run on the board ---");
+  }
+  lines.push(line);
+  logLine(line);
+  if (line.startsWith("#")) { S.note = line.slice(1).trim(); return; }
+  if (p.length !== 3 || !/^\d+$/.test(p[0])) return;   // header row or REPL noise
+  const val = p[2];
+  if (key.startsWith("config_")) cfg[key.slice(7)] = num(val);
+  else if (key === "sweep") {
+    S.sweep = parseInt(val);
+    if (S.current.size) S.previous = S.current;
+    S.current = new Map(); S.changed = new Set();
+  } else if (key.startsWith("scan_")) {
+    S.beam = parseInt(key.slice(5)); S.current.set(S.beam, num(val));
+  } else if (key.startsWith("baseline_")) S.baseline.set(parseInt(key.slice(9)), num(val));
+  else if (key === "changed") S.changed.add(parseInt(val));
+  else if (key === "target_angle") S.targetAngle = num(val);
+  else if (key === "target_cm") S.targetCm = num(val);
+  else if (key === "crossing") {
+    if (val === "1") { S.state = "near"; S.approaches++; }
+    else { S.state = "far"; S.withdrawals++; }
+  } else if (key === "dwell_ms") S.lastDwell = parseInt(val);
+}
+
+// ---------------------------------------------------------------- page bits
+function $(id) { return document.getElementById(id); }
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+let logQueue = [];
+function logLine(line) { logQueue.push(line); }
+function flushLog() {
+  if (!logQueue.length) return;
+  const box = $("log"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
+  const frag = document.createDocumentFragment();
+  for (const l of logQueue.slice(-LOG_LINES)) {
+    const div = document.createElement("div");
+    div.textContent = l;
+    if (l.startsWith("#")) div.className = "c";
+    if (/,crossing,|,dwell_ms,/.test(l)) div.className = "x";
+    frag.appendChild(div);
+  }
+  logQueue = [];
+  box.appendChild(frag);
+  while (box.childNodes.length > LOG_LINES) box.removeChild(box.firstChild);
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+
+function updateText() {
+  const hasTarget = Number.isFinite(S.targetAngle) && Number.isFinite(S.targetCm);
+  let text, colour = css("--ink");
+  if (S.sweep < 0) text = S.connected ? "waiting for the board … (press Run in MicroPico)" : "not connected";
+  else if (!S.baseline.size) {
+    text = `BASELINE sweep ${Math.min(S.sweep + 1, cfg.baseline_sweeps)}/${cfg.baseline_sweeps} – keep the arena EMPTY`;
+    colour = css("--blue");
+  } else if (S.state === "near") {
+    text = `NEAR · target at ${S.targetAngle.toFixed(0)}°, ${S.targetCm.toFixed(1)} cm`; colour = css("--near");
+  } else {
+    text = hasTarget ? `FAR · target at ${S.targetAngle.toFixed(0)}°, ${S.targetCm.toFixed(1)} cm` : "FAR · no target";
+    colour = css("--far");
+  }
+  $("banner").textContent = text;
+  $("banner").style.color = colour;
+  $("note").textContent = S.note;
+  $("s-sweep").textContent = S.sweep < 0 ? "–" : S.sweep;
+  $("s-target").textContent = hasTarget ? `${S.targetAngle.toFixed(0)}° · ${S.targetCm.toFixed(0)}` : "–";
+  $("s-app").textContent = S.approaches;
+  $("s-wd").textContent = S.withdrawals;
+  $("s-dwell").textContent = S.lastDwell == null ? "–" : (S.lastDwell / 1000).toFixed(1) + " s";
+  $("s-lines").textContent = lines.length;
+  $("download").disabled = !lines.length;
+}
+
+// ---------------------------------------------------------------- the map
+const canvas = $("map"), ctx = canvas.getContext("2d");
+let geo;
+
+function layout() {
+  const w = canvas.clientWidth, h = Math.round(w * 0.6), dpr = window.devicePixelRatio || 1;
+  canvas.style.height = h + "px";
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const R = Math.min(w / 2 - 42, h - 58);
+  geo = { w, h, cx: w / 2, cy: h - 30, R };
+}
+
+function rad(angle) { return ($("mirror").checked ? 180 - angle : angle) * Math.PI / 180; }
+function xy(angle, cm) {
+  const r = Math.min(cm, cfg.max_cm) / cfg.max_cm * geo.R, t = rad(angle);
+  return [geo.cx + r * Math.cos(t), geo.cy - r * Math.sin(t)];
+}
+
+function arc(cm, colour, width, dash) {
+  ctx.beginPath();
+  ctx.arc(geo.cx, geo.cy, cm / cfg.max_cm * geo.R, Math.PI, 2 * Math.PI);
+  ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.setLineDash(dash || []); ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function polyline(points, colour, width, alpha, dots) {
+  const angles = [...points.keys()].sort((a, b) => a - b);
+  ctx.globalAlpha = alpha; ctx.strokeStyle = colour; ctx.fillStyle = colour; ctx.lineWidth = width;
+  ctx.beginPath();
+  let open = false;
+  for (const a of angles) {
+    const cm = points.get(a);
+    if (!Number.isFinite(cm)) { open = false; continue; }   // no echo: break the line
+    const [x, y] = xy(a, cm);
+    if (open) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    open = true;
+  }
+  ctx.stroke();
+  if (dots) for (const a of angles) {
+    const cm = points.get(a);
+    if (!Number.isFinite(cm)) continue;
+    const [x, y] = xy(a, cm);
+    ctx.beginPath(); ctx.arc(x, y, dots, 0, 2 * Math.PI); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function star(x, y, r, fill, edge) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 ? r * 0.45 : r, t = -Math.PI / 2 + i * Math.PI / 5;
+    ctx.lineTo(x + rr * Math.cos(t), y + rr * Math.sin(t));
+  }
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = edge; ctx.stroke();
+}
+
+function draw() {
+  const { w, h, cx, cy, R } = geo;
+  ctx.clearRect(0, 0, w, h);
+  const grid = css("--grid"), muted = css("--muted");
+  ctx.font = "12px system-ui, sans-serif";
+
+  // grid: distance rings every 5 cm, spokes every 30°
+  for (let cm = 5; cm <= cfg.max_cm; cm += 5) arc(cm, grid, 1);
+  arc(cfg.max_cm, muted, 1.2);
+  ctx.fillStyle = muted; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (let cm = 0; cm <= cfg.max_cm; cm += 10) ctx.fillText(cm, cx + cm / cfg.max_cm * R, cy + 6);
+  ctx.fillText("cm", cx + R + 24, cy + 6);
+  ctx.textBaseline = "middle";
+  for (let a = 0; a <= 180; a += 30) {
+    const [x, y] = xy(a, cfg.max_cm);
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.stroke();
+    const t = rad(a);
+    ctx.fillText(a + "°", cx + (R + 20) * Math.cos(t), cy - (R + 14) * Math.sin(t));
+  }
+
+  // the beam
+  if (S.beam != null) {
+    const a0 = rad(Math.max(S.beam - BEAM_HALF_DEG, 0)), a1 = rad(Math.min(S.beam + BEAM_HALF_DEG, 180));
+    ctx.beginPath(); ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, R, -Math.max(a0, a1), -Math.min(a0, a1));
+    ctx.closePath(); ctx.fillStyle = css("--beam"); ctx.fill();
+  }
+
+  arc(cfg.near_cm, css("--near"), 1.6, [6, 5]);
+  arc(cfg.far_cm, css("--far"), 1.6, [6, 5]);
+
+  polyline(S.baseline, css("--grey"), 2.5, 1, 0);
+  polyline(S.previous, css("--blue"), 1.2, 0.25, 2.5);
+  polyline(S.current, css("--blue"), 2, 1, 4);
+
+  ctx.strokeStyle = css("--orange"); ctx.lineWidth = 3;
+  for (const a of S.changed) {
+    const cm = S.current.get(a);
+    if (!Number.isFinite(cm)) continue;
+    const [x, y] = xy(a, cm);
+    ctx.beginPath(); ctx.arc(x, y, 8, 0, 2 * Math.PI); ctx.stroke();
+  }
+
+  if (Number.isFinite(S.targetAngle) && Number.isFinite(S.targetCm)) {
+    const [x, y] = xy(S.targetAngle, S.targetCm);
+    star(x, y, 15, css(S.state === "near" ? "--near" : "--far"), css("--ink"));
+  }
+}
+
+let dirty = true;
+function frame() {
+  if (replay) replayStep();
+  if (dirty) { flushLog(); updateText(); draw(); dirty = false; }
+  requestAnimationFrame(frame);
+}
+function take(text) { for (const l of text) feed(l); dirty = true; }
+
+// ---------------------------------------------------------------- the board (Web Serial)
+let port = null, reader = null;
+
+// The first time, Chrome needs one click on "Connect board" to choose the port. It remembers
+// that choice, so after that the page opens the port by itself: on load, and when the cable
+// is plugged back in.
+let userDisconnected = false, retries = 0;
+
+// VS Code's "Open sonar map" opens a new tab each time. The newest tab takes the port:
+// it tells the older tabs (through localStorage) to let go, then connects.
+function announceNewTab() {
+  try { localStorage.setItem("sonar-takeover", String(Date.now())); } catch (e) {}
+}
+window.addEventListener("storage", e => {
+  if (e.key !== "sonar-takeover") return;
+  userDisconnected = true; stopReplay();
+  disconnect();
+  S.note = "The map moved to a newer tab - you can close this one.";
+  dirty = true;
+});
+
+async function autoConnect() {
+  if (port || replay || userDisconnected || !("serial" in navigator)) return;
+  const granted = await navigator.serial.getPorts();
+  const p = granted.find(p => BRIDGE_VIDS.includes(p.getInfo().usbVendorId));
+  if (p) await openPort(p, true);
+  else S.note = "Click “Connect board” once and choose the board's second port " +
+                "(Chrome remembers it after that).";
+  dirty = true;
+}
+
+async function connect() {
+  stopReplay();
+  userDisconnected = false;
+  let chosen;
+  try {
+    const filters = $("allports").checked ? [] : BRIDGE_VIDS.map(v => ({ usbVendorId: v }));
+    chosen = await navigator.serial.requestPort({ filters });
+  } catch (e) {
+    // closed the chooser - or there never was one: VS Code's preview can't open serial ports
+    $("help").classList.add("show");
+    $("helptext").innerHTML = "No port was chosen. If no port list popped up, this page is " +
+      "running inside VS Code's preview, which can't open serial ports: open " +
+      "<code>m4-map.html</code> in <b>Chrome</b> or <b>Edge</b> instead (VS Code Explorer → " +
+      "right-click the file → <i>Reveal in File Explorer</i> → double-click it).";
+    return;
+  }
+  $("help").classList.remove("show");
+  await openPort(chosen, false);
+}
+
+async function openPort(p, auto) {
+  try {
+    await p.open({ baudRate: BAUD });
+  } catch (e) {
+    const msg = "Can't open the board's data port: " + e.message + ". It is probably open in " +
+                "another tab or window of this page - close the other one (or MicroPico has it: " +
+                "MicroPico must be on the board's other port).";
+    if (auto && retries++ < 6) { setTimeout(autoConnect, 500); return; }   // older tab still letting go
+    if (auto) { S.note = msg; dirty = true; } else alert(msg);
+    return;
+  }
+  retries = 0;
+  port = p;
+  // On this port DTR/RTS are wired to the board's EN (reset) and IO0 (boot) pins. Never touch
+  // them: changing them one after the other is exactly the sequence that puts the ESP32 into
+  // its bootloader (download mode), and then MicroPython isn't running any more.
+  resetState(); S.connected = true; setConnected(true); dirty = true;
+  try {                                          // ask for the settings, baseline and recent lines
+    const w = port.writable.getWriter();
+    await w.write(new TextEncoder().encode("?\n"));
+    w.releaseLock();
+  } catch (e) {}
+  readLoop();
+}
+
+async function readLoop() {
+  const decoder = new TextDecoder();
+  let buf = "";
+  try {
+    reader = port.readable.getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split("\n");
+      buf = parts.pop();
+      if (parts.length) take(parts);
+    }
+  } catch (e) {
+    logLine("# connection lost: " + e.message); dirty = true;
+  } finally {
+    try { reader.releaseLock(); } catch (e) {}
+    try { await port.close(); } catch (e) {}
+    port = null; reader = null; S.connected = false; setConnected(false); dirty = true;
+  }
+}
+
+async function disconnect() { if (reader) { try { await reader.cancel(); } catch (e) {} } }
+async function userDisconnect() { userDisconnected = true; await disconnect(); }
+
+function setConnected(on) {
+  $("status").textContent = on ? "connected" : "not connected";
+  $("status").classList.toggle("on", on);
+  $("connect").disabled = on; $("disconnect").disabled = !on;
+}
+
+// ---------------------------------------------------------------- replay a saved CSV
+let replay = null;
+
+function startReplay(text, name) {
+  if (port) disconnect();
+  resetState(); dirty = true;
+  const speed = parseFloat($("speed").value);
+  const all = text.split("\n");
+  if (speed === 0) { take(all); $("status").textContent = "replay: " + name; return; }
+  replay = { pending: all, speed, start: performance.now(), t0: null, name };
+  $("status").textContent = "replaying " + name;
+}
+
+function replayStep() {
+  const r = replay, out = [];
+  while (r.pending.length) {
+    const p = r.pending[0].split(",");
+    if (p.length === 3 && /^\d+$/.test(p[0])) {
+      const ts = parseInt(p[0]);
+      if (r.t0 === null) r.t0 = ts;
+      if ((ts - r.t0) / r.speed > performance.now() - r.start) break;
+    }
+    out.push(r.pending.shift());
+  }
+  if (out.length) take(out);
+  if (!r.pending.length) { $("status").textContent = "replay: " + r.name; replay = null; }
+}
+function stopReplay() { replay = null; }
+
+// ---------------------------------------------------------------- download
+function download() {
+  const d = new Date(), z = n => String(n).padStart(2, "0");
+  const name = `scan-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.csv`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ---------------------------------------------------------------- start
+$("connect").onclick = connect;
+$("disconnect").onclick = userDisconnect;
+$("download").onclick = download;
+$("open").onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  f.text().then(t => startReplay(t, f.name)); e.target.value = "";
+};
+try { $("mirror").checked = localStorage.getItem("sonar-mirror") === "1"; } catch (e) {}
+$("mirror").onchange = () => { try { localStorage.setItem("sonar-mirror", $("mirror").checked ? "1" : "0"); } catch (e) {} dirty = true; };
+window.addEventListener("resize", () => { layout(); dirty = true; });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { dirty = true; });
+
+// ---------------------------------------------------------------- inside VS Code (demo-server.py)
+// Opened from http://127.0.0.1:8765 the page doesn't open the port itself: demo-server.py
+// reads the board's data port and the page asks it for new lines a few times a second.
+const VIA_HELPER = location.protocol.startsWith("http");
+if (!VIA_HELPER) $("tom5").href = "m5-dashboard.html";
+let helperSession = null, helperSince = 0, helperCsv = "";
+
+async function pollHelper() {
+  try {
+    const r = await fetch(`/lines?since=${helperSince}`, { cache: "no-store" });
+    const j = await r.json();
+    if (j.session !== helperSession) {          // helper (re)started: start over
+      helperSession = j.session; helperSince = 0; resetState();
+    } else {
+      if (j.lines.length && !replay) take(j.lines);
+      helperSince = j.next;
+    }
+    S.connected = j.connected;
+    $("status").textContent = j.status;
+    $("status").classList.toggle("on", j.connected);
+    helperCsv = j.csv;
+    $("download").textContent = helperCsv ? "Saved: " + helperCsv : "Download CSV";
+    dirty = true;
+  } catch (e) {
+    $("status").textContent = "helper stopped – run python demo-server.py m4 (or Ctrl+Alt+S) again";
+    $("status").classList.remove("on");
+  }
+  setTimeout(pollHelper, 300);
+}
+
+if (VIA_HELPER) {
+  for (const id of ["connect", "disconnect"]) $(id).style.display = "none";
+  $("allports").parentElement.style.display = "none";
+  $("download").onclick = () => alert(helperCsv
+    ? "The run is saved automatically next to m4-sonar.py:\n\nfinalProject/code/" + helperCsv
+    : "Nothing received yet.");
+} else if (!("serial" in navigator)) {
+  $("connect").disabled = true;
+  $("help").classList.add("show");
+  $("helptext").innerHTML = window.isSecureContext
+    ? "This browser has no Web Serial. Open this file in <b>Chrome</b> or <b>Edge</b> " +
+      "(right-click the file → Open with). Saved runs can still be replayed here."
+    : "Web Serial only works from a local file or https. Open the file directly " +
+      "(double-click it) in <b>Chrome</b> or <b>Edge</b>.";
+} else {
+  navigator.serial.addEventListener("disconnect", e => { if (e.target === port) disconnect(); });
+  navigator.serial.addEventListener("connect", () => autoConnect());   // cable plugged back in
+}
+
+resetState();
+layout();
+requestAnimationFrame(frame);
+if (VIA_HELPER) pollHelper();
+else { announceNewTab(); setTimeout(autoConnect, 300); }
+window.sonar = { feed: l => take([l]), take, cfg };   // for testing from the console
+</script>
+</body>
+</html>

@@ -1,0 +1,1400 @@
+<!doctype html>
+<!--
+  m5-dashboard.html  -  Final project (Group 7) · M5 dashboard  ·  opens in the browser on the LAPTOP
+  =============================================================================
+  WHAT IT DOES
+    The full live dashboard of the sonar experiment. The board runs m4-sonar.py
+    (same board script as M4); every line it prints arrives here and is shown as:
+      - run phases: calibrate -> clear the arena -> baseline sweeps -> live
+      - the radar: animated beam, phosphor trail of the last sweeps, empty-arena
+        baseline, changed angles, the target blip and its track, NEAR/FAR zones
+      - the state (NEAR/FAR, like the board's red/green LEDs) and how long it has held
+      - key numbers: approaches, withdrawals, dwell, closest approach, % time NEAR
+      - timeline: target distance per sweep with the 15/17 cm boundary and visits
+      - waterfall: every sweep x every angle (newest on top), changes outlined
+      - where the target goes: sweeps with the target at each angle
+      - calibration: the raw readings, offset, spread vs the hysteresis gap
+      - visits table, event feed and the raw board output
+
+  WHERE THE DATA COMES FROM (any one of these)
+    - the board, through demo-server.py:  python demo-server.py m5   (or Ctrl+Alt+D
+      with m4-sonar.py open in VS Code). The page is http://127.0.0.1:8765/m5
+    - the board, straight from this file: double-click it (Chrome/Edge), "Connect board",
+      choose the board's SECOND port (CH343 / CP210x)
+    - a saved run: "Open run" with a scan-....csv (replays at the chosen speed)
+    - "Simulate": a simulated board with the same output format, for testing without hardware
+    The limits (NEAR/FAR, max distance, baseline sweeps, calibration) come from the
+    board's config_ lines, so change them in m4-sonar.py only.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sonar Dashboard</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #eef1f5; --card: #ffffff; --ink: #191919; --muted: #5f6672; --line: #e1e5eb;
+    --scope: #f8fafd; --scope-grid: #d9dfe8; --scope-ink: #6b7480;
+    --blue: #257de0; --orange: #f47230; --amber: #f2a600; --grey: #9aa1ad;
+    --near: #dc3c3d; --far: #0aac23; --beam: 37, 125, 224;
+    --glow: 0; --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #080c11; --card: #10161e; --ink: #e8edf4; --muted: #8e99a8; --line: #1d2733;
+      --scope: #07111b; --scope-grid: #1a2a3b; --scope-ink: #6f8296;
+      --blue: #338ced; --orange: #e76624; --amber: #d28e05; --grey: #5d6775;
+      --near: #eb6263; --far: #0aac23; --beam: 51, 140, 237;
+      --glow: 1; --shadow: none;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #080c11; --card: #10161e; --ink: #e8edf4; --muted: #8e99a8; --line: #1d2733;
+    --scope: #07111b; --scope-grid: #1a2a3b; --scope-ink: #6f8296;
+    --blue: #338ced; --orange: #e76624; --amber: #d28e05; --grey: #5d6775;
+    --near: #eb6263; --far: #0aac23; --beam: 51, 140, 237;
+    --glow: 1; --shadow: none;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button, select, .file { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px;
+         border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+  button:hover:not(:disabled), .file:hover { border-color: var(--blue); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  button.on { border-color: var(--blue); color: var(--blue); }
+  .file input { display: none; }
+  a { color: var(--blue); }
+
+  header { position: sticky; top: 0; z-index: 5; background: var(--card); border-bottom: 1px solid var(--line);
+           display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 16px; }
+  header h1 { font-size: 16px; margin: 0; white-space: nowrap; }
+  header h1 span { color: var(--muted); font-weight: 500; }
+  .grow { flex: 1; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--line); color: var(--muted);
+          white-space: nowrap; max-width: min(420px, 100%); overflow: hidden; text-overflow: ellipsis; }
+  .pill.on { background: color-mix(in srgb, var(--far) 16%, transparent); color: var(--far); }
+  .pill.sim { background: color-mix(in srgb, var(--amber) 20%, transparent); color: var(--amber); }
+  .check { font-size: 13px; color: var(--muted); display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+
+  #steps { list-style: none; margin: 0; padding: 10px 16px 0; display: grid; grid-template-columns: repeat(4, 1fr);
+           gap: 10px; max-width: 1640px; margin-inline: auto; }
+  #steps li { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px 10px;
+              position: relative; overflow: hidden; color: var(--muted); box-shadow: var(--shadow); min-width: 0; }
+  #steps li b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+                background: var(--line); color: var(--muted); font-size: 12px; margin-right: 6px; }
+  #steps li strong { color: var(--ink); font-weight: 600; }
+  #steps li small { display: block; font-size: 12px; margin-top: 2px; min-height: 1.4em; }
+  #steps li i { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--blue); }
+  #steps li.active { border-color: var(--blue); }
+  #steps li.active b { background: var(--blue); color: #fff; }
+  #steps li.done b { background: var(--far); color: #fff; }
+  #steps li.done i { width: 100%; background: var(--far); }
+
+  main { max-width: 1640px; margin: 0 auto; padding: 12px 16px 24px; display: grid; gap: 12px;
+         grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+          box-shadow: var(--shadow); min-width: 0; position: relative; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted);
+             margin: 0 0 8px; font-weight: 600; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+  .card h2 em { font-style: normal; text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: auto; }
+  canvas { display: block; width: 100%; }
+  .c-radar { grid-column: span 8; } .c-side { grid-column: span 4; display: grid; gap: 12px; align-content: start; }
+  .c-time { grid-column: span 12; }
+  .c-wf { grid-column: span 5; } .c-rose { grid-column: span 3; } .c-cal { grid-column: span 4; }
+  .c-visits { grid-column: span 7; } .c-events { grid-column: span 5; }
+  @media (max-width: 1180px) {
+    .c-radar, .c-side, .c-time, .c-visits, .c-events { grid-column: span 12; }
+    .c-wf { grid-column: span 12; } .c-rose, .c-cal { grid-column: span 6; }
+    .c-side { grid-template-columns: 1fr 1fr; }
+  }
+  @media (max-width: 720px) {
+    .c-rose, .c-cal { grid-column: span 12; } .c-side { grid-template-columns: 1fr; }
+    #steps { grid-template-columns: 1fr 1fr; }
+    header, #steps, main, footer { padding-left: 12px; padding-right: 12px; }
+    #banner { display: none; }
+  }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend span::before { content: ""; width: 14px; height: 0; border-top: 2.5px var(--s, solid) var(--c); }
+  .legend span.dot::before { width: 9px; height: 9px; border: 0; border-radius: 50%; background: var(--c); }
+  .legend span.ring::before { width: 8px; height: 8px; border: 2px solid var(--c); border-radius: 50%; }
+  .legend span.box::before { width: 12px; height: 10px; border: 0; border-radius: 2px; background: var(--c); }
+
+  .state { display: grid; grid-template-columns: auto 1fr; gap: 14px; align-items: center; }
+  .leds { display: grid; gap: 8px; }
+  .led { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--line); background: var(--line);
+         transition: background .2s, box-shadow .2s; }
+  .led.r.lit { background: var(--near); border-color: var(--near); box-shadow: 0 0 18px var(--near); }
+  .led.g.lit { background: var(--far); border-color: var(--far); box-shadow: 0 0 18px var(--far); }
+  #stateBig { font-size: 40px; font-weight: 800; letter-spacing: .02em; line-height: 1.05; }
+  #stateSub { color: var(--muted); font-size: 13px; }
+  #stateTime { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .kpi { border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; }
+  .kpi small { color: var(--muted); font-size: 12px; display: block; }
+  .kpi b { font-size: 22px; font-variant-numeric: tabular-nums; font-weight: 700; }
+  .kpi span { color: var(--muted); font-size: 12px; margin-left: 3px; }
+
+  .calstats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 6px; }
+  .calstats div { font-size: 12px; color: var(--muted); }
+  .calstats b { display: block; font-size: 17px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .insight { font-size: 13px; margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: var(--bg); color: var(--muted); }
+  .insight.ok { color: var(--far); } .insight.warn { color: var(--near); }
+
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th { text-align: right; font-weight: 600; color: var(--muted); font-size: 12px; padding: 4px 8px;
+       border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--card); }
+  td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  tr.open td { color: var(--near); font-weight: 600; }
+  .scroll { max-height: 290px; overflow: auto; }
+  .empty { color: var(--muted); font-size: 13px; padding: 18px 4px; text-align: center; }
+  #events { list-style: none; margin: 0; padding: 0; }
+  #events li { display: grid; grid-template-columns: 58px 1fr; gap: 8px; padding: 5px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  #events li time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; padding-top: 1px; }
+  #events li.in span { color: var(--near); font-weight: 600; }
+  #events li.out span { color: var(--far); font-weight: 600; }
+  #events li.warn span { color: var(--near); }
+  #events li.note span { color: var(--muted); }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .07em; font-weight: 600; }
+  #log { height: 220px; overflow: auto; margin: 8px 0 0; font: 12px/1.5 ui-monospace, Consolas, monospace;
+         color: var(--muted); white-space: pre; background: var(--bg); border-radius: 8px; padding: 6px 8px; }
+  #help { display: none; border-left: 4px solid var(--near); grid-column: span 12; }
+  #help.show { display: block; }
+
+  #tip { position: fixed; z-index: 20; pointer-events: none; background: var(--card); color: var(--ink);
+         border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12px; line-height: 1.5;
+         box-shadow: 0 6px 20px rgba(0, 0, 0, .18); display: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #tip b { font-weight: 600; }
+  #tip .k { color: var(--muted); }
+  #overlay { position: absolute; left: 14px; top: 38px; font-size: 12px; color: var(--muted); pointer-events: none;
+             font-variant-numeric: tabular-nums; line-height: 1.6; }
+  #overlay b { color: var(--ink); font-size: 13px; }
+  #banner { position: absolute; right: 14px; top: 38px; font-size: 13px; font-weight: 600; text-align: right;
+            pointer-events: none; max-width: 55%; }
+  footer { max-width: 1640px; margin: 0 auto; padding: 0 16px 20px; color: var(--muted); font-size: 12px; }
+  kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>M5 · Sonar dashboard <span>Group 7</span></h1>
+  <span id="status" class="pill">not connected</span>
+  <span class="grow"></span>
+  <button id="connect" class="primary">Connect board</button>
+  <button id="disconnect" disabled>Disconnect</button>
+  <button id="sim" title="Simulated board, same output as m4-sonar.py (S)">Simulate</button>
+  <label class="file" title="Replay a saved scan-....csv">Open run<input type="file" id="open" accept=".csv,.txt"></label>
+  <select id="speed" title="Replay / simulation speed">
+    <option value="1">1×</option><option value="2">2×</option><option value="5" selected>5×</option>
+    <option value="20">20×</option><option value="0">instant</option>
+  </select>
+  <button id="download" disabled title="Save what this page received as CSV (for analyze.py)">Download CSV</button>
+  <label class="check" title="Tick if servo 0° points LEFT when you stand behind the sensor"><input type="checkbox" id="mirror"> mirror</label>
+  <button id="sound" title="Sonar pings and crossing tones">Sound off</button>
+  <button id="theme" title="Light / dark (T)">Theme</button>
+  <button id="full" title="Full screen (F)">Full screen</button>
+  <a id="tom4" href="/m4">M4 map</a>
+</header>
+
+<ol id="steps">
+  <li data-p="calib"><b>1</b><strong>Calibrate</strong><small>object at 20 cm, straight ahead</small><i></i></li>
+  <li data-p="clear"><b>2</b><strong>Clear the arena</strong><small>take the object out</small><i></i></li>
+  <li data-p="baseline"><b>3</b><strong>Baseline</strong><small>empty-arena sweeps</small><i></i></li>
+  <li data-p="live"><b>4</b><strong>Live</strong><small>place the target</small><i></i></li>
+</ol>
+
+<main>
+  <section id="help" class="card"><h2>Can't connect from here</h2><div id="helptext"></div></section>
+
+  <section class="card c-radar">
+    <h2>Radar <em id="radarCap"></em></h2>
+    <canvas id="radar"></canvas>
+    <div id="overlay"></div>
+    <div id="banner"></div>
+    <div class="legend">
+      <span style="--c: var(--grey)">empty arena (baseline)</span>
+      <span class="dot" style="--c: var(--blue)">this sweep (older sweeps fade)</span>
+      <span class="ring" style="--c: var(--orange)">changed vs baseline</span>
+      <span class="dot" style="--c: var(--near)">target NEAR</span>
+      <span class="dot" style="--c: var(--far)">target FAR</span>
+      <span class="box" style="--c: color-mix(in srgb, var(--near) 22%, transparent)">NEAR zone</span>
+      <span class="box" style="--c: color-mix(in srgb, var(--amber) 28%, transparent)">hysteresis gap</span>
+    </div>
+  </section>
+
+  <div class="c-side">
+    <section class="card">
+      <h2>State <em id="stateSince"></em></h2>
+      <div class="state">
+        <div class="leds" title="Same as the board's LEDs"><span class="led r" id="ledR"></span><span class="led g" id="ledG"></span></div>
+        <div>
+          <div id="stateBig">—</div>
+          <div id="stateSub">waiting for the board</div>
+          <div id="stateTime"></div>
+        </div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Run</h2>
+      <div class="kpis">
+        <div class="kpi"><small>approaches</small><b id="k-app">0</b></div>
+        <div class="kpi"><small>withdrawals</small><b id="k-wd">0</b></div>
+        <div class="kpi"><small>mean dwell</small><b id="k-dwell">–</b><span id="k-dwell-u"></span></div>
+        <div class="kpi"><small>longest dwell</small><b id="k-long">–</b><span id="k-long-u"></span></div>
+        <div class="kpi"><small>closest approach</small><b id="k-close">–</b><span id="k-close-u"></span></div>
+        <div class="kpi"><small>time NEAR</small><b id="k-pct">–</b><span id="k-pct-u"></span></div>
+        <div class="kpi"><small>live sweeps</small><b id="k-sweeps">0</b><span id="k-sweeps-u"></span></div>
+        <div class="kpi"><small>lines received</small><b id="k-lines">0</b></div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card c-time">
+    <h2>Target distance over time <em>one point per sweep · shaded = NEAR visits · hover for details</em></h2>
+    <canvas id="timeline"></canvas>
+    <div class="legend">
+      <span class="dot" style="--c: var(--near)">NEAR</span>
+      <span class="dot" style="--c: var(--far)">FAR</span>
+      <span class="ring" style="--c: var(--grey)">no target that sweep</span>
+      <span style="--c: var(--near); --s: dashed">NEAR boundary</span>
+      <span style="--c: var(--far); --s: dashed">FAR boundary</span>
+    </div>
+  </section>
+
+  <section class="card c-wf">
+    <h2>Waterfall <em>every sweep × angle, newest on top</em></h2>
+    <canvas id="waterfall"></canvas>
+    <div class="legend" id="wfLegend"></div>
+  </section>
+
+  <section class="card c-rose">
+    <h2>Where the target goes</h2>
+    <canvas id="rose"></canvas>
+    <div class="legend">
+      <span class="box" style="--c: var(--blue)">sweeps with the target at that angle</span>
+      <span style="--c: var(--near)">approach directions</span>
+    </div>
+  </section>
+
+  <section class="card c-cal">
+    <h2>Calibration <em id="calCap"></em></h2>
+    <canvas id="calib"></canvas>
+    <div class="calstats">
+      <div>offset<b id="c-off">–</b></div>
+      <div>spread<b id="c-spread">–</b></div>
+      <div>rejected<b id="c-rej">0</b></div>
+    </div>
+    <div class="insight" id="c-insight">Waiting for the calibration readings.</div>
+  </section>
+
+  <section class="card c-visits">
+    <h2>Visits <em>approach → withdrawal</em></h2>
+    <div class="scroll"><table>
+      <thead><tr><th>#</th><th>in at</th><th>out at</th><th>dwell</th><th>direction in → out</th><th>closest</th></tr></thead>
+      <tbody id="visits"></tbody>
+    </table><div class="empty" id="visitsEmpty">No visits yet. A visit starts when the target comes closer than the NEAR boundary.</div></div>
+  </section>
+
+  <section class="card c-events">
+    <h2>Events</h2>
+    <div class="scroll"><ul id="events"></ul></div>
+    <details><summary>Board output</summary><pre id="log"></pre></details>
+  </section>
+</main>
+<footer id="foot">
+  Keys: <kbd>F</kbd> full screen · <kbd>T</kbd> theme · <kbd>S</kbd> simulate · <kbd>M</kbd> mirror.
+  <span id="saved"></span>
+</footer>
+<div id="tip"></div>
+
+<script>
+"use strict";
+// ================================================================ settings
+const BAUD = 115200;                         // must match DATA_BAUD in m4-sonar.py
+const BRIDGE_VIDS = [0x10C4, 0x1A86, 0x0403]; // CP210x, CH34x, FTDI = the board's second port
+const BEAM_HALF_DEG = 15;                    // HC-SR04 beam half-width (shaded beam)
+const TRAIL_SWEEPS = 5;                      // older sweeps drawn fading on the radar
+const TRACK_POINTS = 14;                     // target positions drawn as its track
+const WF_ROWS = 40;                          // sweeps shown in the waterfall
+const LOG_LINES = 400;
+const DEFAULT_CFG = { near_cm: 15, far_cm: 17, max_cm: 45, baseline_sweeps: 2, calib_cm: 20,
+                      calib_n: 10, clear_ms: 5000, change_cm: 5, step_deg: 10 };
+// sequential blue ramp (light -> dark), for the waterfall
+const RAMP = ["#cce3fd", "#b6d5f8", "#9dc8f7", "#84b9f3", "#6aabf1", "#519ced", "#338ced",
+              "#257de0", "#2370cd", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"];
+
+// ================================================================ helpers
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fin = Number.isFinite;
+const num = v => { const x = parseFloat(v); return fin(x) ? x : NaN; };
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1;
+                      return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : NaN; };
+const fmtS = ms => ms == null || !fin(ms) ? "–" : (ms < 60000 ? (ms / 1000).toFixed(1) + " s"
+                   : Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0"));
+const fmtClock = ms => { if (!fin(ms)) return "–"; const s = Math.max(0, Math.round(ms / 1000));
+                         return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let C = {};
+function readColors() {
+  for (const k of ["bg", "card", "ink", "muted", "line", "scope", "scope-grid", "scope-ink", "blue",
+                   "orange", "amber", "grey", "near", "far", "beam", "glow"]) C[k] = css("--" + k);
+  C.dark = C.glow === "1";
+}
+function fit(cv, aspect, minH, maxH) {
+  const w = cv.clientWidth || 300, h = Math.round(clamp(w * aspect, minH, maxH)), dpr = window.devicePixelRatio || 1;
+  cv.style.height = h + "px";
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  const c = cv.getContext("2d");
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  return { c, w, h };
+}
+function alpha(hex, a) {
+  if (hex.startsWith("#")) {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
+  }
+  return hex;
+}
+
+// ================================================================ state
+let S;
+function resetState() {
+  S = {
+    cfg: { ...DEFAULT_CFG }, lines: [], events: [],
+    calibRaw: [], calibOffset: NaN, calibSpread: NaN, calibT: null, offsetT: null, rejected: {},
+    sweeps: [], cur: null, baseline: new Map(), baselineT: null,
+    state: "far", stateSince: null, approaches: 0, withdrawals: 0, visits: [], pendingAngle: null,
+    timeline: [], targetAngle: NaN, targetCm: NaN,
+    beam: null, prevBeam: null, firstT: null, lastT: null, lastArr: 0, stopped: false, note: "",
+    configSeen: false, warn: "",
+  };
+  logBox.textContent = "";
+  logQueue = [];
+  hover = {};
+}
+const logBox = $("log");
+let logQueue = [];
+
+function angles() {
+  const st = S.cfg.step_deg > 0 ? S.cfg.step_deg : 10, out = [];
+  for (let a = 0; a <= 180 + 1e-9; a += st) out.push(Math.round(a));
+  return out;
+}
+function event(kind, text, t) {
+  S.events.push({ kind, text, t: t ?? S.lastT });
+  if (S.events.length > 200) S.events.shift();
+}
+function openVisit() { const v = S.visits[S.visits.length - 1]; return v && v.tOut == null ? v : null; }
+function newSweep(n, t) {
+  if (S.cur && S.cur.t1 == null) S.cur.t1 = t;
+  S.cur = { n, t0: t, t1: null, pts: new Map(), changed: new Set(), targetAngle: NaN, targetCm: NaN,
+            base: S.baseline.size === 0 };
+  S.sweeps.push(S.cur);
+  if (S.sweeps.length > 400) S.sweeps.shift();
+}
+
+// one line from the board
+let soundQueue = [];
+function feed(raw) {
+  const line = String(raw).replace(/\r$/, "").trim();
+  if (!line) return;
+  const p = line.split(",");
+  const key = p.length === 3 ? p[1] : "";
+  // config lines come first on every Run: if the run had started, this is a new run
+  if (key.startsWith("config_") && (S.sweeps.length || S.calibRaw.length || fin(S.calibOffset))) {
+    resetState();
+    logQueue.push("# --- new run on the board ---");
+  }
+  S.lines.push(line);
+  logQueue.push(line);
+  if (line.startsWith("#")) {
+    const text = line.slice(1).trim();
+    S.note = text;
+    if (/WARNING/i.test(text)) { S.warn = text; event("warn", text); }
+    else if (/stopped/i.test(text)) { S.stopped = true; event("note", text); }
+    else if (!/sending data/.test(text)) event("note", text);
+    return;
+  }
+  if (p.length !== 3 || !/^\d+$/.test(p[0])) return;   // CSV header or REPL noise
+  const t = parseInt(p[0]), val = p[2];
+  S.lastT = t; S.lastArr = performance.now();
+  if (S.firstT == null) S.firstT = t;
+  S.stopped = false;
+
+  if (key.startsWith("config_")) { S.cfg[key.slice(7)] = num(val); S.configSeen = true; return; }
+  if (key === "rejected") { S.rejected[val] = (S.rejected[val] || 0) + 1; return; }
+  if (key === "calib_raw_cm") { if (S.calibT == null) S.calibT = t; S.calibRaw.push(num(val)); return; }
+  if (key === "calib_offset_cm") { S.calibOffset = num(val); S.offsetT = t; return; }
+  if (key === "calib_spread_cm") { S.calibSpread = num(val); return; }
+  if (key === "sweep") { newSweep(parseInt(val), t); return; }
+  if (key.startsWith("scan_")) {
+    const a = parseInt(key.slice(5));
+    if (!S.cur) newSweep(null, t);
+    S.cur.pts.set(a, { cm: num(val), t, w: performance.now() });
+    S.prevBeam = S.beam; S.beam = a;
+    soundQueue.push(["ping", num(val)]);
+    return;
+  }
+  if (key.startsWith("baseline_")) {
+    if (!S.baseline.size) { S.baselineT = t; S.stateSince = t; S.state = "far"; }
+    S.baseline.set(parseInt(key.slice(9)), num(val));
+    if (S.cur) { S.cur.base = true; if (S.cur.t1 == null) S.cur.t1 = t; }
+    return;
+  }
+  if (key === "changed") { if (S.cur) S.cur.changed.add(parseInt(val)); return; }
+  if (key === "target_angle") { S.targetAngle = num(val); if (S.cur) S.cur.targetAngle = S.targetAngle; return; }
+  if (key === "target_cm") {
+    S.targetCm = num(val);
+    if (S.cur) { S.cur.targetCm = S.targetCm; if (S.cur.t1 == null) S.cur.t1 = t; }
+    S.timeline.push({ t, cm: S.targetCm, angle: S.targetAngle, state: S.state, n: S.cur ? S.cur.n : null });
+    if (S.timeline.length > 3000) S.timeline.shift();
+    const v = openVisit();
+    if (v && fin(S.targetCm) && (!fin(v.closest) || S.targetCm < v.closest)) { v.closest = S.targetCm; v.closestAngle = S.targetAngle; }
+    return;
+  }
+  if (key === "crossing") {
+    const last = S.timeline[S.timeline.length - 1];
+    if (val === "1") {
+      S.state = "near"; S.approaches++; S.stateSince = t;
+      S.visits.push({ n: S.approaches, tIn: t, tOut: null, angleIn: NaN, angleOut: NaN, dwell: null,
+                      closest: S.targetCm, closestAngle: S.targetAngle });
+      S.pendingAngle = "in";
+      event("in", `Approach #${S.approaches}` + (fin(S.targetCm) ? ` · ${S.targetCm.toFixed(1)} cm` : ""), t);
+      soundQueue.push(["in"]);
+    } else {
+      S.state = "far"; S.withdrawals++; S.stateSince = t;
+      let v = openVisit();
+      if (!v) { v = { n: S.withdrawals, tIn: null, tOut: null, angleIn: NaN, angleOut: NaN, dwell: null, closest: NaN, closestAngle: NaN }; S.visits.push(v); }
+      v.tOut = t;
+      S.pendingAngle = "out";
+      soundQueue.push(["out"]);
+    }
+    if (last && last.t === t) last.state = S.state;
+    return;
+  }
+  if (key === "crossing_angle") {
+    const v = S.visits[S.visits.length - 1];
+    if (v && S.pendingAngle === "in") v.angleIn = num(val);
+    if (v && S.pendingAngle === "out") v.angleOut = num(val);
+    S.pendingAngle = null;
+    return;
+  }
+  if (key === "dwell_ms") {
+    const v = S.visits[S.visits.length - 1];
+    if (v) { v.dwell = parseInt(val); if (v.tIn == null) v.tIn = t - v.dwell; }
+    event("out", `Withdrawal #${v ? v.n : S.withdrawals} · stayed ${fmtS(parseInt(val))}`, t);
+    return;
+  }
+}
+
+// board time "now": the last timestamp, plus the time since it arrived while data is flowing live
+function boardNow() {
+  if (S.lastT == null) return null;
+  const live = source === "helper" || source === "serial" || source === "sim";
+  const extra = live && !S.stopped ? Math.min(performance.now() - S.lastArr, 15000) * (source === "sim" ? simSpeed() : 1) : 0;
+  return S.lastT + extra;
+}
+
+function phase() {
+  if (S.stopped && S.lastT != null) return "stopped";
+  if (S.baseline.size) return "live";
+  if (S.sweeps.length) return "baseline";
+  if (fin(S.calibOffset)) return "clear";
+  if (S.configSeen || S.calibRaw.length || S.lastT != null) return "calib";
+  return "idle";
+}
+
+// ================================================================ text parts
+function setText(id, v) { const e = $(id); if (e.textContent !== String(v)) e.textContent = v; }
+
+function updateSteps() {
+  const ph = phase(), order = ["calib", "clear", "baseline", "live"];
+  const at = ph === "stopped" ? (S.baseline.size ? 3 : S.sweeps.length ? 2 : fin(S.calibOffset) ? 1 : 0) : order.indexOf(ph);
+  const now = boardNow();
+  const nAng = angles().length;
+  for (const li of document.querySelectorAll("#steps li")) {
+    const i = order.indexOf(li.dataset.p);
+    li.classList.toggle("done", i < at || (ph === "stopped" && i === at && i === 3));
+    li.classList.toggle("active", i === at && ph !== "stopped" && ph !== "idle");
+    let prog = 0, sub = null;
+    if (li.dataset.p === "calib") {
+      const n = S.cfg.calib_n || 10;
+      if (i === at && ph === "calib") {
+        prog = S.calibRaw.length / n;
+        const rej = Object.values(S.rejected).reduce((a, b) => a + b, 0);
+        sub = `${S.calibRaw.length}/${n} good readings` + (rej ? ` · ${rej} rejected` : "");
+      } else if (fin(S.calibOffset)) sub = `offset ${S.calibOffset.toFixed(2)} cm`;
+    } else if (li.dataset.p === "clear") {
+      if (i === at && ph === "clear" && now != null && S.offsetT != null) {
+        const left = S.cfg.clear_ms - (now - S.offsetT);
+        prog = clamp((now - S.offsetT) / S.cfg.clear_ms, 0, 1);
+        sub = left > 0 ? `take the object out · ${(left / 1000).toFixed(0)} s` : "moving to the start";
+      } else if (i < at) sub = "arena empty";
+    } else if (li.dataset.p === "baseline") {
+      const bs = S.cfg.baseline_sweeps || 2;
+      if (i === at && ph === "baseline") {
+        const k = S.sweeps.filter(s => s.base).length;
+        const inSweep = S.cur ? S.cur.pts.size / nAng : 0;
+        prog = clamp((k - 1 + inSweep) / bs, 0, 1);
+        sub = `sweep ${Math.min(k, bs)}/${bs} · keep the arena EMPTY`;
+      } else if (i < at) sub = `${S.baseline.size} angles`;
+    } else if (li.dataset.p === "live") {
+      if (i === at) {
+        const live = S.sweeps.filter(s => !s.base).length;
+        prog = S.cur && !S.cur.base ? S.cur.pts.size / nAng : 0;
+        sub = ph === "stopped" ? "board stopped" : `sweep ${live} · ${S.state === "near" ? "target NEAR" : "watching"}`;
+      }
+    }
+    li.querySelector("i").style.width = li.classList.contains("done") ? "100%" : (prog * 100).toFixed(1) + "%";
+    const small = li.querySelector("small");
+    if (sub != null && small.textContent !== sub) small.textContent = sub;
+  }
+}
+
+function stats() {
+  const now = boardNow();
+  const done = S.visits.filter(v => v.dwell != null);
+  const dw = done.map(v => v.dwell);
+  const closest = S.visits.reduce((b, v) => fin(v.closest) && (!b || v.closest < b.closest) ? v : b, null);
+  let pct = NaN;
+  if (S.baselineT != null && now != null && now > S.baselineT) {
+    let near = dw.reduce((a, b) => a + b, 0);
+    const o = openVisit();
+    if (o && o.tIn != null) near += now - o.tIn;
+    pct = 100 * near / (now - S.baselineT);
+  }
+  const liveSw = S.sweeps.filter(s => !s.base && s.t1 != null);
+  const per = median(S.sweeps.filter(s => s.t1 != null && s.n != null).map(s => s.t1 - s.t0));
+  return { mean: dw.length ? dw.reduce((a, b) => a + b, 0) / dw.length : NaN, long: dw.length ? Math.max(...dw) : NaN,
+           closest, pct, liveSweeps: liveSw.length, period: per };
+}
+
+function updateText() {
+  const st = stats(), ph = phase(), now = boardNow();
+  setText("k-app", S.approaches);
+  setText("k-wd", S.withdrawals);
+  const sec = ms => fin(ms) ? [(ms / 1000).toFixed(1), "s"] : ["–", ""];
+  [$("k-dwell").textContent, $("k-dwell-u").textContent] = sec(st.mean);
+  [$("k-long").textContent, $("k-long-u").textContent] = sec(st.long);
+  if (st.closest) { setText("k-close", st.closest.closest.toFixed(1)); setText("k-close-u", "cm" + (fin(st.closest.closestAngle) ? " @ " + st.closest.closestAngle + "°" : "")); }
+  else { setText("k-close", "–"); setText("k-close-u", ""); }
+  setText("k-pct", fin(st.pct) ? st.pct.toFixed(0) : "–"); setText("k-pct-u", fin(st.pct) ? "%" : "");
+  setText("k-sweeps", st.liveSweeps); setText("k-sweeps-u", fin(st.period) ? `${(st.period / 1000).toFixed(1)} s each` : "");
+  setText("k-lines", S.lines.length);
+  $("download").disabled = !S.lines.length;
+
+  // state tile
+  const hasT = fin(S.targetAngle) && fin(S.targetCm);
+  let big = "—", sub = "", colour = C.muted, r = false, g = false, timeTxt = "";
+  if (ph === "idle") { big = "WAITING"; sub = source === "none" ? "connect the board, open a run, or simulate" : "press Run in MicroPico (m4-sonar.py)"; }
+  else if (ph === "calib") { big = "CALIBRATING"; sub = `hold the object at ${S.cfg.calib_cm} cm, straight ahead`; colour = C.blue; r = g = true; }
+  else if (ph === "clear") { big = "CLEAR"; sub = "take the object out of the arena"; colour = C.blue; g = (Math.floor(performance.now() / 250) % 2) === 0; }
+  else if (ph === "baseline") { big = "BASELINE"; sub = "keep the arena empty"; colour = C.blue; }
+  else {
+    const near = S.state === "near";
+    big = near ? "NEAR" : "FAR"; colour = near ? C.near : C.far; r = near; g = !near;
+    sub = hasT ? `target ${S.targetCm.toFixed(1)} cm at ${S.targetAngle}°` : "no target in the arena";
+    if (S.stateSince != null && now != null) timeTxt = `${near ? "inside" : "outside"} for ${fmtS(now - S.stateSince)}`;
+    if (ph === "stopped") { sub = "board stopped · " + sub; r = g = false; }
+  }
+  setText("stateBig", big); $("stateBig").style.color = colour;
+  setText("stateSub", sub); setText("stateTime", timeTxt);
+  $("ledR").classList.toggle("lit", r); $("ledG").classList.toggle("lit", g);
+  setText("stateSince", now != null && S.firstT != null ? "run time " + fmtClock(now - S.firstT) : "");
+
+  // radar overlay
+  const sw = S.cur;
+  $("overlay").innerHTML = sw ? `<b>sweep ${sw.n ?? "?"}</b>${sw.base ? " (baseline)" : ""}<br>beam ${S.beam ?? "–"}°` +
+    (fin(sw.pts.get(S.beam)?.cm) ? ` · ${sw.pts.get(S.beam).cm.toFixed(1)} cm` : "") : "";
+  const bn = $("banner");
+  bn.textContent = S.warn ? "⚠ " + S.warn : (S.note && ph !== "live" ? S.note : "");
+  bn.style.color = S.warn ? C.near : C.muted;
+  setText("radarCap", `max ${S.cfg.max_cm} cm · NEAR < ${S.cfg.near_cm} cm · FAR > ${S.cfg.far_cm} cm`);
+}
+
+function updateCalib() {
+  const rej = Object.entries(S.rejected), rejN = rej.reduce((a, [, b]) => a + b, 0);
+  setText("c-off", fin(S.calibOffset) ? (S.calibOffset >= 0 ? "+" : "") + S.calibOffset.toFixed(2) + " cm" : "–");
+  setText("c-spread", fin(S.calibSpread) ? S.calibSpread.toFixed(2) + " cm" : "–");
+  setText("c-rej", rejN);
+  $("c-rej").title = rej.map(([k, v]) => `${k}: ${v}`).join("\n");
+  setText("calCap", S.calibRaw.length ? `${S.calibRaw.length}/${S.cfg.calib_n} readings at ${S.cfg.calib_cm} cm` : "");
+  const ins = $("c-insight"), gap = S.cfg.far_cm - S.cfg.near_cm;
+  if (fin(S.calibSpread)) {
+    const ok = S.calibSpread < gap;
+    ins.className = "insight " + (ok ? "ok" : "warn");
+    ins.textContent = ok
+      ? `✓ Spread ${S.calibSpread.toFixed(2)} cm is smaller than the ${gap} cm hysteresis gap: the boundary won't flicker from noise.`
+      : `⚠ Spread ${S.calibSpread.toFixed(2)} cm is not smaller than the ${gap} cm gap: noise alone can flip NEAR/FAR. Widen the gap.`;
+  } else if (rejN && !S.calibRaw.length) {
+    const top = rej.sort((a, b) => b[1] - a[1])[0][0];
+    ins.className = "insight warn";
+    ins.textContent = top === "calib_implausible"
+      ? `⚠ Every reading is more than 5 cm from ${S.cfg.calib_cm} cm: is the object really at ${S.cfg.calib_cm} cm, straight ahead?`
+      : `⚠ Readings rejected (${top}): check the sensor wiring and that something is in front of it.`;
+  } else { ins.className = "insight"; ins.textContent = "Waiting for the calibration readings."; }
+}
+
+let visitsKey = "";
+function updateVisits() {
+  const now = boardNow(), t0 = S.firstT ?? 0;
+  const key = S.visits.map(v => [v.n, v.tOut, v.dwell, v.angleIn, v.angleOut, v.closest].join()).join("|") + (openVisit() ? Math.floor((now ?? 0) / 500) : "");
+  if (key === visitsKey) return;
+  visitsKey = key;
+  $("visitsEmpty").style.display = S.visits.length ? "none" : "block";
+  const ang = a => fin(a) ? a + "°" : "–";
+  $("visits").innerHTML = S.visits.slice().reverse().map(v => {
+    const open = v.tOut == null, dwell = open && now != null && v.tIn != null ? now - v.tIn : v.dwell;
+    return `<tr class="${open ? "open" : ""}"><td>${v.n}</td><td>${v.tIn != null ? fmtClock(v.tIn - t0) : "–"}</td>` +
+      `<td>${open ? "now" : fmtClock(v.tOut - t0)}</td><td>${fmtS(dwell)}${open ? "…" : ""}</td>` +
+      `<td>${ang(v.angleIn)} → ${open ? "…" : ang(v.angleOut)}</td><td>${fin(v.closest) ? v.closest.toFixed(1) + " cm" : "–"}</td></tr>`;
+  }).join("");
+}
+
+let eventsN = -1;
+function updateEvents() {
+  if (S.events.length === eventsN && eventsN !== 0) return;
+  eventsN = S.events.length;
+  const t0 = S.firstT ?? 0;
+  $("events").innerHTML = S.events.slice(-80).reverse().map(e =>
+    `<li class="${e.kind}"><time>${e.t != null ? fmtClock(e.t - t0) : ""}</time><span>${esc(e.text)}</span></li>`).join("") ||
+    `<li class="note"><time></time><span>Nothing yet.</span></li>`;
+}
+
+function flushLog() {
+  if (!logQueue.length) return;
+  const atEnd = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 4;
+  logBox.textContent += logQueue.slice(-LOG_LINES).join("\n") + "\n";
+  logQueue = [];
+  const parts = logBox.textContent.split("\n");
+  if (parts.length > LOG_LINES + 50) logBox.textContent = parts.slice(-LOG_LINES).join("\n");
+  if (atEnd) logBox.scrollTop = logBox.scrollHeight;
+}
+
+// ================================================================ radar
+const radarCv = $("radar");
+let RG = null, beamShown = null, lastFrame = performance.now();
+const mirrored = () => $("mirror").checked;
+function rad(a) { return (mirrored() ? 180 - a : a) * Math.PI / 180; }
+function rxy(a, cm) {
+  const r = Math.min(cm, S.cfg.max_cm) / S.cfg.max_cm * RG.R, t = rad(a);
+  return [RG.cx + r * Math.cos(t), RG.cy - r * Math.sin(t)];
+}
+
+function drawRadar(nowW) {
+  const { c, w, h } = fit(radarCv, 0.56, 180, 640);
+  const R = Math.min(w / 2 - 34, h - 44), cx = w / 2, cy = h - 24;
+  RG = { c, w, h, R, cx, cy };
+  const max = S.cfg.max_cm, rc = cm => cm / max * R;
+  const dt = nowW - lastFrame; lastFrame = nowW;
+
+  // scope
+  const g = c.createRadialGradient(cx, cy, 0, cx, cy, R);
+  g.addColorStop(0, C.scope); g.addColorStop(1, C.dark ? "#0b1826" : C.scope);
+  c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, R, Math.PI, 2 * Math.PI); c.closePath();
+  c.fillStyle = g; c.fill();
+
+  // zones: NEAR (inside near_cm) and the hysteresis gap (near..far)
+  c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, rc(S.cfg.near_cm), Math.PI, 2 * Math.PI); c.closePath();
+  c.fillStyle = alpha(C.near, S.state === "near" && S.baseline.size ? 0.20 + 0.06 * Math.sin(nowW / 300) : 0.10); c.fill();
+  c.beginPath(); c.arc(cx, cy, rc(S.cfg.far_cm), Math.PI, 2 * Math.PI); c.arc(cx, cy, rc(S.cfg.near_cm), 2 * Math.PI, Math.PI, true);
+  c.closePath(); c.fillStyle = alpha(C.amber, 0.16); c.fill();
+
+  // grid
+  c.lineWidth = 1; c.strokeStyle = C["scope-grid"];
+  for (let cm = 5; cm <= max; cm += 5) { c.beginPath(); c.arc(cx, cy, rc(cm), Math.PI, 2 * Math.PI); c.stroke(); }
+  c.font = "11px system-ui, sans-serif"; c.fillStyle = C["scope-ink"]; c.textAlign = "center"; c.textBaseline = "top";
+  for (let cm = 10; cm <= max; cm += 10) { c.fillText(cm, cx + rc(cm), cy + 5); c.fillText(cm, cx - rc(cm), cy + 5); }
+  c.fillText("cm", cx, cy + 5);
+  c.textBaseline = "middle";
+  for (let a = 0; a <= 180; a += 30) {
+    const t = rad(a);
+    c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + R * Math.cos(t), cy - R * Math.sin(t)); c.stroke();
+    c.fillText(a + "°", cx + (R + 17) * Math.cos(t), cy - (R + 11) * Math.sin(t));
+  }
+  c.strokeStyle = C["scope-ink"]; c.lineWidth = 1.2;
+  c.beginPath(); c.arc(cx, cy, R, Math.PI, 2 * Math.PI); c.stroke();
+  c.setLineDash([5, 4]); c.lineWidth = 1.5;
+  c.strokeStyle = C.near; c.beginPath(); c.arc(cx, cy, rc(S.cfg.near_cm), Math.PI, 2 * Math.PI); c.stroke();
+  c.strokeStyle = C.far; c.beginPath(); c.arc(cx, cy, rc(S.cfg.far_cm), Math.PI, 2 * Math.PI); c.stroke();
+  c.setLineDash([]);
+
+  // baseline: open area of the empty arena + its outline
+  if (S.baseline.size) {
+    const as = [...S.baseline.keys()].sort((a, b) => a - b);
+    c.beginPath(); c.moveTo(cx, cy);
+    for (const a of as) { const cm = S.baseline.get(a); const [x, y] = rxy(a, fin(cm) ? cm : max); c.lineTo(x, y); }
+    c.closePath(); c.fillStyle = alpha(C.grey, C.dark ? 0.10 : 0.12); c.fill();
+    c.strokeStyle = C.grey; c.lineWidth = 2.5; c.beginPath();
+    let open = false;
+    for (const a of as) { const cm = S.baseline.get(a); if (!fin(cm)) { open = false; continue; }
+      const [x, y] = rxy(a, cm); open ? c.lineTo(x, y) : c.moveTo(x, y); open = true; }
+    c.stroke();
+  }
+
+  // beam (eases toward the angle being measured, with a fading trail behind it)
+  if (S.beam != null) {
+    if (beamShown == null) beamShown = S.beam;
+    beamShown += (S.beam - beamShown) * clamp(dt / 140, 0, 1);
+    const dir = S.prevBeam == null ? 0 : Math.sign(S.beam - S.prevBeam);
+    const lo = Math.max(beamShown - BEAM_HALF_DEG, 0), hi = Math.min(beamShown + BEAM_HALF_DEG, 180);
+    const wedge = (a0, a1, fill) => { const t0 = rad(a0), t1 = rad(a1);
+      c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, R, -Math.max(t0, t1), -Math.min(t0, t1)); c.closePath(); c.fillStyle = fill; c.fill(); };
+    wedge(lo, hi, `rgba(${C.beam},${C.dark ? 0.16 : 0.12})`);
+    for (let i = 1; i <= 10 && dir; i++) {
+      const a0 = beamShown - dir * (BEAM_HALF_DEG + i * 3), a1 = beamShown - dir * (BEAM_HALF_DEG + (i - 1) * 3);
+      const x0 = clamp(Math.min(a0, a1), 0, 180), x1 = clamp(Math.max(a0, a1), 0, 180);
+      if (x1 > x0) wedge(x0, x1, `rgba(${C.beam},${(0.10 * (1 - i / 11)).toFixed(3)})`);
+    }
+    const t = rad(beamShown);
+    c.strokeStyle = `rgba(${C.beam},0.9)`; c.lineWidth = 1.6;
+    c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + R * Math.cos(t), cy - R * Math.sin(t)); c.stroke();
+  }
+
+  // phosphor trail: older sweeps as fading dots, the current one as a glowing line
+  const sw = S.sweeps, glow = C.dark;
+  for (let k = Math.max(0, sw.length - 1 - TRAIL_SWEEPS); k < sw.length - 1; k++) {
+    const age = sw.length - 1 - k, a = 0.5 * (1 - age / (TRAIL_SWEEPS + 1));
+    c.fillStyle = alpha(C.blue, a);
+    for (const [ang, p] of sw[k].pts) if (fin(p.cm)) { const [x, y] = rxy(ang, p.cm); c.beginPath(); c.arc(x, y, 2.4, 0, 7); c.fill(); }
+  }
+  if (S.cur) {
+    const as = [...S.cur.pts.keys()].sort((a, b) => a - b);
+    c.strokeStyle = alpha(C.blue, 0.75); c.lineWidth = 2; c.beginPath();
+    let open = false;
+    for (const a of as) { const p = S.cur.pts.get(a); if (!fin(p.cm)) { open = false; continue; }
+      const [x, y] = rxy(a, p.cm); open ? c.lineTo(x, y) : c.moveTo(x, y); open = true; }
+    c.stroke();
+    if (glow) { c.shadowColor = C.blue; c.shadowBlur = 10; }
+    for (const a of as) {
+      const p = S.cur.pts.get(a); if (!fin(p.cm)) continue;
+      const fresh = clamp(1 - (nowW - p.w) / 1200, 0, 1);
+      const [x, y] = rxy(a, p.cm);
+      c.fillStyle = C.blue; c.beginPath(); c.arc(x, y, 3.6 + 3 * fresh, 0, 7); c.fill();
+    }
+    c.shadowBlur = 0;
+    // changed vs baseline
+    c.strokeStyle = C.orange; c.lineWidth = 2.5;
+    for (const a of S.cur.changed) { const p = S.cur.pts.get(a); if (!p || !fin(p.cm)) continue;
+      const [x, y] = rxy(a, p.cm); c.beginPath(); c.arc(x, y, 9 + 1.5 * Math.sin(nowW / 200), 0, 7); c.stroke(); }
+  }
+
+  // target track + blip
+  if (S.baseline.size) {
+    const tr = S.timeline.filter(p => fin(p.cm) && fin(p.angle)).slice(-TRACK_POINTS);
+    for (let i = 1; i < tr.length; i++) {
+      const [x0, y0] = rxy(tr[i - 1].angle, tr[i - 1].cm), [x1, y1] = rxy(tr[i].angle, tr[i].cm);
+      c.strokeStyle = alpha(C.ink, 0.08 + 0.35 * i / tr.length); c.lineWidth = 1.5;
+      c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+    }
+    for (let i = 0; i < tr.length - 1; i++) {
+      const [x, y] = rxy(tr[i].angle, tr[i].cm);
+      c.fillStyle = alpha(tr[i].state === "near" ? C.near : C.far, 0.2 + 0.4 * i / tr.length);
+      c.beginPath(); c.arc(x, y, 3, 0, 7); c.fill();
+    }
+    if (fin(S.targetAngle) && fin(S.targetCm)) {
+      const [x, y] = rxy(S.targetAngle, S.targetCm), col = S.state === "near" ? C.near : C.far;
+      for (let k = 0; k < 2; k++) {
+        const ph = ((nowW / 1600) + k / 2) % 1;
+        c.strokeStyle = alpha(col, 0.6 * (1 - ph)); c.lineWidth = 2;
+        c.beginPath(); c.arc(x, y, 8 + 26 * ph, 0, 7); c.stroke();
+      }
+      if (glow) { c.shadowColor = col; c.shadowBlur = 18; }
+      c.fillStyle = col; c.beginPath(); c.arc(x, y, 8, 0, 7); c.fill();
+      c.shadowBlur = 0; c.lineWidth = 2; c.strokeStyle = C.card; c.stroke();
+      c.font = "600 12px system-ui, sans-serif"; c.textAlign = x > cx ? "right" : "left"; c.textBaseline = "bottom";
+      const label = `${S.targetCm.toFixed(1)} cm · ${S.targetAngle}°`;
+      const lx = x + (x > cx ? -14 : 14), ly = y - 10;
+      c.lineWidth = 4; c.strokeStyle = C.scope; c.strokeText(label, lx, ly);
+      c.fillStyle = C.ink; c.fillText(label, lx, ly);
+    }
+  }
+  // sensor
+  c.fillStyle = C.ink; c.fillRect(cx - 9, cy - 3, 18, 6);
+}
+
+// ================================================================ timeline
+const timeCv = $("timeline");
+let TL = null;
+function niceStep(span, target) {
+  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600].map(s => s * 1000);
+  return steps.find(s => span / s <= target) || 3600000;
+}
+function drawTimeline() {
+  const { c, w, h } = fit(timeCv, 0.22, 170, 260);
+  const m = { l: 40, r: 14, t: 10, b: 26 }, pw = w - m.l - m.r, ph = h - m.t - m.b, max = S.cfg.max_cm;
+  const pts = S.timeline, now = boardNow();
+  const t0 = S.baselineT ?? (pts[0] ? pts[0].t : null);
+  c.font = "11px system-ui, sans-serif";
+  if (t0 == null) {
+    c.fillStyle = C.muted; c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText("The target's distance appears here once the baseline is done.", w / 2, h / 2);
+    TL = null; return;
+  }
+  const t1 = Math.max(now ?? t0, pts.length ? pts[pts.length - 1].t : t0, t0 + 30000);
+  const X = t => m.l + (t - t0) / (t1 - t0) * pw, Y = cm => m.t + (1 - Math.min(cm, max) / max) * ph;
+  TL = { X, Y, m, pw, ph, t0, t1, w, h };
+  // NEAR zone + gap bands
+  c.fillStyle = alpha(C.near, 0.07); c.fillRect(m.l, Y(S.cfg.near_cm), pw, Y(0) - Y(S.cfg.near_cm));
+  c.fillStyle = alpha(C.amber, 0.14); c.fillRect(m.l, Y(S.cfg.far_cm), pw, Y(S.cfg.near_cm) - Y(S.cfg.far_cm));
+  // NEAR visits
+  for (const v of S.visits) {
+    const a = v.tIn ?? t0, b = v.tOut ?? now ?? a;
+    c.fillStyle = alpha(C.near, 0.13); c.fillRect(X(a), m.t, Math.max(2, X(b) - X(a)), ph);
+  }
+  // grid
+  c.strokeStyle = C.line; c.lineWidth = 1; c.fillStyle = C.muted; c.textAlign = "right"; c.textBaseline = "middle";
+  for (let cm = 0; cm <= max; cm += 10) { c.beginPath(); c.moveTo(m.l, Y(cm)); c.lineTo(m.l + pw, Y(cm)); c.stroke(); c.fillText(cm, m.l - 6, Y(cm)); }
+  c.save(); c.translate(11, m.t + ph / 2); c.rotate(-Math.PI / 2); c.textAlign = "center"; c.fillText("cm", 0, 0); c.restore();
+  const step = niceStep(t1 - t0, 9);
+  c.textAlign = "center"; c.textBaseline = "top";
+  for (let t = 0; t <= t1 - t0; t += step) c.fillText(fmtClock(t), X(t0 + t), m.t + ph + 6);
+  c.setLineDash([5, 4]); c.lineWidth = 1.5;
+  c.strokeStyle = C.near; c.beginPath(); c.moveTo(m.l, Y(S.cfg.near_cm)); c.lineTo(m.l + pw, Y(S.cfg.near_cm)); c.stroke();
+  c.strokeStyle = C.far; c.beginPath(); c.moveTo(m.l, Y(S.cfg.far_cm)); c.lineTo(m.l + pw, Y(S.cfg.far_cm)); c.stroke();
+  c.setLineDash([]);
+  // the line
+  c.strokeStyle = alpha(C.blue, 0.8); c.lineWidth = 2; c.beginPath();
+  let open = false;
+  for (const p of pts) { if (p.t < t0 || !fin(p.cm)) { open = false; continue; }
+    open ? c.lineTo(X(p.t), Y(p.cm)) : c.moveTo(X(p.t), Y(p.cm)); open = true; }
+  c.stroke();
+  for (const p of pts) {
+    if (p.t < t0) continue;
+    if (!fin(p.cm)) { c.strokeStyle = C.grey; c.lineWidth = 1.5; c.beginPath(); c.arc(X(p.t), m.t + 6, 3, 0, 7); c.stroke(); continue; }
+    c.fillStyle = p.state === "near" ? C.near : C.far; c.beginPath(); c.arc(X(p.t), Y(p.cm), 4.5, 0, 7); c.fill();
+    c.strokeStyle = C.card; c.lineWidth = 2; c.stroke();
+  }
+  // now
+  if (now != null) { c.strokeStyle = alpha(C.ink, 0.25); c.lineWidth = 1; c.beginPath(); c.moveTo(X(now), m.t); c.lineTo(X(now), m.t + ph); c.stroke(); }
+  // hover
+  const hv = hover.timeline;
+  if (hv) { c.strokeStyle = alpha(C.ink, 0.5); c.lineWidth = 1; c.beginPath(); c.moveTo(X(hv.t), m.t); c.lineTo(X(hv.t), m.t + ph); c.stroke();
+    if (fin(hv.cm)) { c.strokeStyle = C.ink; c.lineWidth = 2; c.beginPath(); c.arc(X(hv.t), Y(hv.cm), 7, 0, 7); c.stroke(); } }
+}
+
+// ================================================================ waterfall
+const wfCv = $("waterfall");
+let WF = null;
+function rampColor(cm) {
+  const f = clamp(1 - cm / S.cfg.max_cm, 0, 1);            // closer = darker (light) / brighter (dark)
+  const i = Math.round(f * (RAMP.length - 1));
+  return C.dark ? RAMP[RAMP.length - 1 - i] : RAMP[i];
+}
+function drawWaterfall() {
+  const { c, w, h } = fit(wfCv, 0.62, 220, 380);
+  const as = angles(), m = { l: 34, r: 6, t: 4, b: 22 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+  const rows = S.sweeps.slice(-WF_ROWS).reverse();
+  const cw = pw / as.length, rh = ph / clamp(rows.length, 14, WF_ROWS);
+  WF = { m, cw, rh, as, rows };
+  c.font = "10px system-ui, sans-serif";
+  if (!rows.length) { c.fillStyle = C.muted; c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText("Each sweep becomes one row here.", w / 2, h / 2); return; }
+  const col = a => { const i = as.indexOf(a); return mirrored() ? as.length - 1 - i : i; };
+  rows.forEach((s, r) => {
+    const y = m.t + r * rh;
+    for (const a of as) {
+      const x = m.l + col(a) * cw, p = s.pts.get(a);
+      if (!p) continue;
+      if (fin(p.cm)) { c.fillStyle = rampColor(p.cm); c.fillRect(x + 1, y + 0.5, cw - 2, rh - 1); }
+      else { c.fillStyle = alpha(C.muted, 0.12); c.fillRect(x + 1, y + 0.5, cw - 2, rh - 1); }
+      if (s.changed.has(a)) { c.strokeStyle = C.orange; c.lineWidth = 1.6; c.strokeRect(x + 1.8, y + 1.2, cw - 3.6, rh - 2.4); }
+      if (a === s.targetAngle && !s.base) {
+        c.fillStyle = s.targetCm < S.cfg.near_cm ? C.near : C.far;
+        c.beginPath(); c.arc(x + cw / 2, y + rh / 2, Math.min(cw, rh) * 0.28, 0, 7); c.fill();
+      }
+    }
+    if (rh >= 9 && (r % 5 === 0 || (s.base && rh >= 11))) { c.fillStyle = C.muted; c.textAlign = "right"; c.textBaseline = "middle";
+      c.fillText(s.base ? "B" + (s.n ?? "") : (s.n ?? ""), m.l - 5, y + rh / 2); }
+  });
+  c.fillStyle = C.muted; c.textAlign = "center"; c.textBaseline = "top";
+  for (const a of as) if (a % 30 === 0) c.fillText(a + "°", m.l + col(a) * cw + cw / 2, m.t + ph + 6);
+  const hv = hover.wf;
+  if (hv) { c.strokeStyle = C.ink; c.lineWidth = 2; c.strokeRect(m.l + col(hv.a) * cw + 0.5, m.t + hv.r * rh, cw - 1, rh); }
+}
+function wfLegend() {
+  const stops = [5, 15, 25, 35, 45].filter(x => x <= S.cfg.max_cm);
+  $("wfLegend").innerHTML = stops.map(cm => `<span class="box" style="--c:${rampColor(cm)}">${cm} cm</span>`).join("") +
+    `<span class="ring" style="--c: var(--orange)">changed</span><span class="dot" style="--c: var(--near)">target</span>` +
+    `<span class="box" style="--c:${alpha(C.muted, 0.2)}">no echo</span><span>B = baseline sweep</span>`;
+}
+
+// ================================================================ rose (where the target goes)
+const roseCv = $("rose");
+let RO = null;
+function drawRose() {
+  const { c, w, h } = fit(roseCv, 0.62, 170, 260);
+  const as = angles(), R = Math.min(w / 2 - 26, h - 30), cx = w / 2, cy = h - 16, r0 = R * 0.16;
+  const counts = new Map(as.map(a => [a, 0])), appr = new Map();
+  for (const s of S.sweeps) if (!s.base && fin(s.targetAngle)) counts.set(s.targetAngle, (counts.get(s.targetAngle) || 0) + 1);
+  for (const v of S.visits) if (fin(v.angleIn)) appr.set(v.angleIn, (appr.get(v.angleIn) || 0) + 1);
+  const max = Math.max(1, ...counts.values()), st = (S.cfg.step_deg || 10);
+  RO = { cx, cy, R, r0, counts, appr, st };
+  c.strokeStyle = C.line; c.lineWidth = 1;
+  for (const f of [0.5, 1]) { c.beginPath(); c.arc(cx, cy, r0 + (R - r0) * f, Math.PI, 2 * Math.PI); c.stroke(); }
+  c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx + R, cy); c.stroke();
+  let best = null;
+  for (const a of as) {
+    const n = counts.get(a) || 0, t = rad(a), half = st * 0.42 * Math.PI / 180;
+    const rr = r0 + (R - r0) * n / max;
+    if (n && (!best || n > best.n)) best = { a, n };
+    c.beginPath(); c.arc(cx, cy, rr, -t - half, -t + half); c.arc(cx, cy, r0, -t + half, -t - half, true); c.closePath();
+    c.fillStyle = n ? alpha(C.blue, hover.rose === a ? 1 : 0.85) : alpha(C.muted, 0.08); c.fill();
+    if (appr.get(a)) { c.strokeStyle = C.near; c.lineWidth = 3; c.beginPath(); c.arc(cx, cy, R + 5, -t - half, -t + half); c.stroke(); }
+  }
+  c.font = "11px system-ui, sans-serif"; c.fillStyle = C.muted; c.textAlign = "center"; c.textBaseline = "middle";
+  for (const a of [0, 90, 180]) { const t = rad(a); c.fillText(a + "°", cx + (R + 15) * Math.cos(t), cy - (R + 12) * Math.sin(t)); }
+  if (best) { c.fillStyle = C.ink; c.font = "600 12px system-ui, sans-serif"; c.fillText(`most at ${best.a}°`, cx, cy - 8); }
+  else { c.fillText("no target yet", cx, cy - 8); }
+}
+
+// ================================================================ calibration strip
+const calCv = $("calib");
+function drawCalib() {
+  const { c, w, h } = fit(calCv, 0.3, 90, 130);
+  const mid = S.cfg.calib_cm, tol = 5, m = { l: 14, r: 14, t: 10, b: 22 }, pw = w - m.l - m.r;
+  const X = cm => m.l + (clamp(cm, mid - tol, mid + tol) - (mid - tol)) / (2 * tol) * pw;
+  c.fillStyle = alpha(C.far, 0.07); c.fillRect(m.l, m.t, pw, h - m.t - m.b);
+  c.font = "11px system-ui, sans-serif"; c.fillStyle = C.muted; c.textAlign = "center"; c.textBaseline = "top";
+  for (let d = -tol; d <= tol; d += 1) {
+    c.strokeStyle = C.line; c.beginPath(); c.moveTo(X(mid + d), m.t); c.lineTo(X(mid + d), h - m.b); c.stroke();
+    if (d % 1 === 0 && (d % 2 === 0 || pw > 400)) c.fillText(mid + d, X(mid + d), h - m.b + 5);
+  }
+  c.setLineDash([4, 3]); c.strokeStyle = C.ink; c.lineWidth = 1.5;
+  c.beginPath(); c.moveTo(X(mid), m.t); c.lineTo(X(mid), h - m.b); c.stroke(); c.setLineDash([]);
+  const raw = S.calibRaw.filter(fin);
+  raw.forEach((cm, i) => {
+    const y = m.t + 10 + ((i * 37) % 100) / 100 * (h - m.t - m.b - 20);
+    c.fillStyle = C.blue; c.beginPath(); c.arc(X(cm), y, 4.5, 0, 7); c.fill();
+    c.strokeStyle = C.card; c.lineWidth = 1.5; c.stroke();
+  });
+  if (raw.length) {
+    const md = median(raw);
+    c.strokeStyle = C.orange; c.lineWidth = 2.5; c.beginPath(); c.moveTo(X(md), m.t); c.lineTo(X(md), h - m.b); c.stroke();
+    c.fillStyle = C.ink; c.textAlign = md > mid ? "left" : "right"; c.textBaseline = "top";
+    c.fillText(`measured ${md.toFixed(1)}`, X(md) + (md > mid ? 6 : -6), m.t + 2);
+    c.textAlign = md > mid ? "right" : "left"; c.fillStyle = C.muted;
+    c.fillText(`true ${mid}`, X(mid) + (md > mid ? -6 : 6), m.t + 2);
+  } else { c.fillStyle = C.muted; c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText(`readings within ±${tol} cm of ${mid} cm land here`, w / 2, (h - m.b + m.t) / 2); }
+}
+
+// ================================================================ hover tooltips
+let hover = {};
+const tip = $("tip");
+function showTip(e, html) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const r = tip.getBoundingClientRect();
+  let x = e.clientX + 14, y = e.clientY + 14;
+  if (x + r.width > innerWidth - 8) x = e.clientX - r.width - 14;
+  if (y + r.height > innerHeight - 8) y = e.clientY - r.height - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+const row = (k, v) => `<span class="k">${k}</span> <b>${v}</b><br>`;
+
+timeCv.addEventListener("mousemove", e => {
+  if (!TL) return;
+  const r = timeCv.getBoundingClientRect(), mx = e.clientX - r.left;
+  let best = null, bd = 1e9;
+  for (const p of S.timeline) { if (p.t < TL.t0) continue; const d = Math.abs(TL.X(p.t) - mx); if (d < bd) { bd = d; best = p; } }
+  if (!best || bd > 30) { hover.timeline = null; hideTip(); dirty = true; return; }
+  hover.timeline = best; dirty = true;
+  showTip(e, `<b>sweep ${best.n ?? "?"}</b> · ${fmtClock(best.t - (S.firstT ?? 0))}<br>` +
+    (fin(best.cm) ? row("target", `${best.cm.toFixed(1)} cm at ${best.angle}°`) : row("target", "none")) +
+    row("state", best.state.toUpperCase()));
+});
+timeCv.addEventListener("mouseleave", () => { hover.timeline = null; hideTip(); dirty = true; });
+
+wfCv.addEventListener("mousemove", e => {
+  if (!WF || !WF.rows.length) return;
+  const r = wfCv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const ci = Math.floor((mx - WF.m.l) / WF.cw), ri = Math.floor((my - WF.m.t) / WF.rh);
+  const idx = mirrored() ? WF.as.length - 1 - ci : ci;
+  const s = WF.rows[ri], a = WF.as[idx];
+  if (!s || a == null) { hover.wf = null; hideTip(); dirty = true; return; }
+  hover.wf = { r: ri, a }; dirty = true;
+  const p = s.pts.get(a), b = S.baseline.get(a);
+  showTip(e, `<b>sweep ${s.n ?? "?"}${s.base ? " (baseline)" : ""} · ${a}°</b><br>` +
+    row("distance", p ? (fin(p.cm) ? p.cm.toFixed(1) + " cm" : "no echo") : "not measured") +
+    (S.baseline.size ? row("baseline", fin(b) ? b.toFixed(1) + " cm" : "no echo") : "") +
+    (s.changed.has(a) ? row("changed", "yes") : "") + (a === s.targetAngle && !s.base ? row("target", "here") : ""));
+});
+wfCv.addEventListener("mouseleave", () => { hover.wf = null; hideTip(); dirty = true; });
+
+roseCv.addEventListener("mousemove", e => {
+  if (!RO) return;
+  const r = roseCv.getBoundingClientRect(), x = e.clientX - r.left - RO.cx, y = RO.cy - (e.clientY - r.top);
+  const d = Math.hypot(x, y);
+  if (y < -4 || d > RO.R + 10) { hover.rose = null; hideTip(); dirty = true; return; }
+  let a = Math.atan2(Math.max(y, 0), x) * 180 / Math.PI; if (mirrored()) a = 180 - a;
+  a = clamp(Math.round(a / RO.st) * RO.st, 0, 180);
+  hover.rose = a; dirty = true;
+  showTip(e, `<b>${a}°</b><br>` + row("sweeps with target", RO.counts.get(a) || 0) + row("approaches from here", RO.appr.get(a) || 0));
+});
+roseCv.addEventListener("mouseleave", () => { hover.rose = null; hideTip(); dirty = true; });
+
+// ================================================================ sound
+let audio = null, soundOn = false;
+function tone(freq, dur, vol, type = "sine", glide) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (glide) o.frequency.exponentialRampToValueAtTime(glide, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function playSounds() {
+  const q = soundQueue; soundQueue = [];
+  if (!soundOn || !audio || q.length > 12) return;   // a burst (replay/backlog) stays quiet
+  for (const [k, cm] of q) {
+    if (k === "ping") tone(fin(cm) ? 600 + 1400 * (1 - clamp(cm / S.cfg.max_cm, 0, 1)) : 420, 0.12, 0.035);
+    if (k === "in") { tone(660, 0.18, 0.12, "triangle"); setTimeout(() => tone(990, 0.25, 0.12, "triangle"), 140); }
+    if (k === "out") { tone(880, 0.18, 0.10, "triangle"); setTimeout(() => tone(520, 0.25, 0.10, "triangle"), 140); }
+  }
+}
+$("sound").onclick = () => {
+  soundOn = !soundOn;
+  if (soundOn && !audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+  if (audio && audio.state === "suspended") audio.resume();
+  $("sound").textContent = soundOn ? "Sound on" : "Sound off";
+  $("sound").classList.toggle("on", soundOn);
+};
+
+// ================================================================ frame loop
+let dirty = true, slowT = 0;
+function take(list) { for (const l of list) feed(l); dirty = true; }
+function frame(nowW) {
+  if (replay) replayStep();
+  if (sim) simStep();
+  drawRadar(nowW);
+  if (dirty || nowW - slowT > 400) {           // the rest: when data came in, and a few times a second for the clocks
+    slowT = nowW;
+    flushLog(); updateSteps(); updateText(); updateCalib(); updateVisits(); updateEvents();
+    drawTimeline(); drawWaterfall(); drawRose(); drawCalib();
+    dirty = false;
+  }
+  playSounds();
+  requestAnimationFrame(frame);
+}
+
+// ================================================================ sources
+let source = "none";             // none | helper | serial | replay | sim
+function setStatus(text, cls) {
+  const s = $("status"); s.textContent = text; s.title = text;
+  s.className = "pill" + (cls ? " " + cls : "");
+}
+const speedVal = () => parseFloat($("speed").value);
+const simSpeed = () => speedVal() || 20;
+
+// ---- the board through demo-server.py
+const VIA_HELPER = location.protocol.startsWith("http");
+let helperSession = null, helperSince = 0, helperCsv = "", helperOk = false;
+async function pollHelper() {
+  try {
+    const r = await fetch(`/lines?since=${helperSince}`, { cache: "no-store" });
+    const j = await r.json();
+    helperOk = true;
+    if (j.session !== helperSession) { helperSession = j.session; helperSince = 0; if (source === "helper") { resetState(); dirty = true; } }
+    else {
+      if (source === "helper" && j.lines.length) take(j.lines);
+      helperSince = j.next;
+    }
+    helperCsv = j.csv;
+    $("saved").textContent = helperCsv ? `· The board's run is being saved as finalProject/code/${helperCsv}` : "";
+    if (source === "helper") setStatus(j.status, j.connected ? "on" : "");
+  } catch (e) {
+    helperOk = false;
+    if (source === "helper") setStatus("helper stopped – run python demo-server.py m5 (or Ctrl+Alt+D) again", "");
+  }
+  setTimeout(pollHelper, 300);
+}
+function backToHelper() {
+  if (!VIA_HELPER) { source = "none"; setStatus("not connected"); return; }
+  source = "helper"; resetState(); helperSince = 0; dirty = true;   // re-read everything the helper has
+}
+
+// ---- the board straight from this page (Web Serial, file opened directly)
+let port = null, reader = null, userDisconnected = false, retries = 0;
+function announceNewTab() { try { localStorage.setItem("sonar-takeover", String(Date.now())); } catch (e) {} }
+window.addEventListener("storage", e => {
+  if (e.key !== "sonar-takeover" || VIA_HELPER) return;
+  userDisconnected = true; disconnect();
+  S.note = "The board moved to a newer tab (M4 or M5) - you can close this one."; dirty = true;
+});
+async function autoConnect() {
+  if (port || replay || sim || userDisconnected || !("serial" in navigator)) return;
+  const granted = await navigator.serial.getPorts();
+  const p = granted.find(p => BRIDGE_VIDS.includes(p.getInfo().usbVendorId));
+  if (p) await openPort(p, true);
+}
+async function connect() {
+  stopReplay(); stopSim(); userDisconnected = false;
+  let chosen;
+  try { chosen = await navigator.serial.requestPort({ filters: BRIDGE_VIDS.map(v => ({ usbVendorId: v })) }); }
+  catch (e) {
+    $("help").classList.add("show");
+    $("helptext").innerHTML = "No port was chosen. Pick the board's <b>second</b> port (CH343 / CP210x / USB to UART), " +
+      "not MicroPico's. Or run <code>python demo-server.py m5</code> in <code>finalProject/code</code>.";
+    return;
+  }
+  $("help").classList.remove("show");
+  await openPort(chosen, false);
+}
+async function openPort(p, auto) {
+  try { await p.open({ baudRate: BAUD }); }
+  catch (e) {
+    const msg = "Can't open the board's data port: " + e.message + ". Another tab (M4/M5) or demo-server.py probably has it.";
+    if (auto && retries++ < 6) { setTimeout(autoConnect, 500); return; }
+    if (auto) { S.note = msg; dirty = true; } else alert(msg);
+    return;
+  }
+  retries = 0; port = p; source = "serial";
+  // DTR/RTS on this port are wired to the board's reset/boot pins: never touch them.
+  resetState(); setConnected(true); dirty = true;
+  try { const w = port.writable.getWriter(); await w.write(new TextEncoder().encode("?\n")); w.releaseLock(); } catch (e) {}
+  readLoop();
+}
+async function readLoop() {
+  const dec = new TextDecoder(); let buf = "";
+  try {
+    reader = port.readable.getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split("\n"); buf = parts.pop();
+      if (parts.length) take(parts);
+    }
+  } catch (e) { logQueue.push("# connection lost: " + e.message); dirty = true; }
+  finally {
+    try { reader.releaseLock(); } catch (e) {}
+    try { await port.close(); } catch (e) {}
+    port = null; reader = null; if (source === "serial") source = "none"; setConnected(false); dirty = true;
+  }
+}
+async function disconnect() { if (reader) { try { await reader.cancel(); } catch (e) {} } }
+function setConnected(on) {
+  if (on) setStatus("connected to the board", "on"); else if (source === "none") setStatus("not connected");
+  $("connect").disabled = on; $("disconnect").disabled = !on;
+}
+
+// ---- replay a saved CSV
+let replay = null;
+function startReplay(text, name) {
+  stopSim(); if (port) { userDisconnected = true; disconnect(); }
+  source = "replay"; resetState(); dirty = true;
+  const sp = speedVal(), all = text.split(/\r?\n/);
+  if (sp === 0) { take(all); setStatus("replay: " + name, "sim"); S.stopped = true; return; }
+  replay = { pending: all, sp, start: performance.now(), t0: null, name };
+  setStatus(`replaying ${name} at ${sp}× – click again to stop`, "sim");
+}
+function replayStep() {
+  const r = replay, out = [];
+  while (r.pending.length) {
+    const p = r.pending[0].split(",");
+    if (p.length === 3 && /^\d+$/.test(p[0])) {
+      const ts = parseInt(p[0]);
+      if (r.t0 === null) r.t0 = ts;
+      if ((ts - r.t0) / r.sp > performance.now() - r.start) break;
+    }
+    out.push(r.pending.shift());
+  }
+  if (out.length) take(out);
+  if (!r.pending.length) { setStatus("replay finished: " + r.name, "sim"); replay = null; }
+}
+function stopReplay() { replay = null; }
+
+// ---- simulated board: same lines, same logic as m4-sonar.py
+let sim = null;
+function gauss() { let u = 0, v = 0; while (!u) u = Math.random(); while (!v) v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+function* simBoard() {
+  const K = { ...DEFAULT_CFG }, W = { half: 22, depth: 30 };   // arena: 44 cm wide, 30 cm deep
+  let t = 100000 + Math.floor(Math.random() * 5000);
+  const L = s => `${t},${s}`, f1 = x => fin(x) ? x.toFixed(1) : "nan", nn = x => fin(x) ? String(x) : "nan";
+  yield [0, "# sending data on the second USB-C port (simulated board)"];
+  for (const k of ["near_cm", "far_cm", "max_cm", "baseline_sweeps", "calib_cm", "calib_n", "clear_ms", "change_cm", "step_deg"]) { t += 2; yield [2, L(`config_${k},${K[k]}`)]; }
+  yield [3, "timestamp_ms,sensor,value"];
+  t += 2300; yield [2300, `# calibrating: keep the object at ${K.calib_cm} cm, straight ahead`];
+  const raw = [];
+  for (let i = 0; raw.length < K.calib_n; i++) {
+    t += 65;
+    if (i < 6 && Math.random() < 0.5) { yield [65, L("rejected,calib_implausible")]; continue; }
+    const cm = 20.4 + gauss() * 0.15; raw.push(cm); yield [65, L("calib_raw_cm," + cm.toFixed(1))];
+  }
+  const sr = [...raw].sort((a, b) => a - b), off = median(sr) - K.calib_cm;
+  t += 2; yield [2, L("calib_offset_cm," + off.toFixed(2))];
+  yield [0, L("calib_spread_cm," + (sr[sr.length - 1] - sr[0]).toFixed(2))];
+  yield [0, `# calibration done: take the object OUT, keep the arena EMPTY for the first ${K.baseline_sweeps} sweeps (baseline)`];
+  t += K.clear_ms + 300;
+  yield [K.clear_ms + 300, null];
+
+  // the world: walls + one target walking between waypoints, pausing at each
+  const wall = a => { const ux = Math.cos(a * Math.PI / 180), uy = Math.sin(a * Math.PI / 180); let d = 1e9;
+    if (ux > 1e-6) d = Math.min(d, W.half / ux); if (ux < -1e-6) d = Math.min(d, -W.half / ux); if (uy > 1e-6) d = Math.min(d, W.depth / uy); return d; };
+  const tg = { on: false, x: 0, y: 25, wx: 0, wy: 25, wait: 0, nearNext: true, last: t };
+  const pick = () => { const near = tg.nearNext; tg.nearNext = !tg.nearNext;
+    const r = near ? 6 + Math.random() * 6 : 20 + Math.random() * 7, b = (25 + Math.random() * 130) * Math.PI / 180;
+    tg.wx = clamp(r * Math.cos(b), -W.half + 4, W.half - 4); tg.wy = clamp(r * Math.sin(b), 4, W.depth - 4); };
+  const advance = now => { const dt = (now - tg.last) / 1000; tg.last = now; if (!tg.on) return;
+    if (tg.wait > 0) { tg.wait -= dt; return; }
+    const dx = tg.wx - tg.x, dy = tg.wy - tg.y, d = Math.hypot(dx, dy), stp = 3.5 * dt;
+    if (d <= stp) { tg.x = tg.wx; tg.y = tg.wy; tg.wait = 3 + Math.random() * 12; pick(); }
+    else { tg.x += dx / d * stp; tg.y += dy / d * stp; } };
+  const measure = a => {
+    if (Math.random() < 0.03) return NaN;
+    let d = wall(a);
+    if (tg.on) { const phi = Math.atan2(tg.y, tg.x) * 180 / Math.PI, dist = Math.hypot(tg.x, tg.y) - 2.5, off = Math.abs(a - phi);
+      if (off <= 12 && dist < d) d = dist + off / 12 * 1.2; }
+    d += gauss() * 0.25;
+    return d > K.max_cm || d < 2 ? NaN : d;
+  };
+
+  const order0 = angles();
+  const hist = new Map(order0.map(a => [a, []]));
+  let base = null, state = "far", nearSince = 0, nearAngle = NaN, sweep = 0;
+  for (;;) {
+    const order = sweep % 2 === 0 ? order0 : [...order0].reverse();
+    t += 5; yield [5, L("sweep," + sweep)];
+    let tcm = NaN, tang = NaN;
+    for (const a of order) {
+      const dt = 200 + 4 * 60 + 40 + Math.round(Math.random() * 10);
+      t += dt; advance(t);
+      const cm = measure(a);
+      yield [dt, L(`scan_${a},${f1(cm)}`)];
+      if (!base) { hist.get(a).push(cm); continue; }
+      const b = base.get(a), ch = fin(cm) && (!fin(b) || b - cm > K.change_cm);
+      if (ch) { yield [0, L("changed," + a)]; if (!fin(tcm) || cm < tcm) { tcm = Math.round(cm * 10) / 10; tang = a; } }
+    }
+    sweep++; t += 2;
+    if (!base) {
+      if (sweep === K.baseline_sweeps) {
+        base = new Map();
+        for (const a of order0) { const g = hist.get(a).filter(fin); base.set(a, g.length ? median(g) : NaN); yield [0, L(`baseline_${a},${f1(base.get(a))}`)]; }
+        yield [0, "# baseline done, you can place the target"];
+        tg.on = true; tg.x = 0; tg.y = 26; pick(); tg.wait = 2;
+      }
+      continue;
+    }
+    yield [2, L("target_angle," + nn(tang))];
+    yield [0, L("target_cm," + f1(tcm))];
+    if (state === "far" && fin(tcm) && tcm < K.near_cm) {
+      state = "near"; nearSince = t; nearAngle = tang;
+      yield [0, L("crossing,1")]; yield [0, L("crossing_angle," + nn(tang))];
+    } else if (state === "near" && (!fin(tcm) || tcm > K.far_cm)) {
+      state = "far";
+      yield [0, L("crossing,-1")]; yield [0, L("crossing_angle," + nn(fin(tang) ? tang : nearAngle))];
+      yield [0, L("dwell_ms," + (t - nearSince))];
+    } else if (state === "near") nearAngle = tang;
+  }
+}
+function startSim() {
+  stopReplay(); if (port) { userDisconnected = true; disconnect(); }
+  source = "sim"; resetState(); dirty = true;
+  const gen = simBoard(), first = gen.next().value;
+  sim = { gen, due: performance.now(), item: first };
+  $("sim").textContent = "Stop simulation"; $("sim").classList.add("on");
+  setStatus(`simulated board · ${simSpeed()}× speed`, "sim");
+}
+function simStep() {
+  const out = []; let guard = 0;
+  while (sim && performance.now() >= sim.due && guard++ < 400) {
+    if (sim.item[1] != null) out.push(sim.item[1]);
+    const nx = sim.gen.next().value;
+    sim.due += nx[0] / simSpeed(); sim.item = nx;
+  }
+  if (out.length) take(out);
+}
+function stopSim() {
+  if (!sim) return;
+  sim = null; $("sim").textContent = "Simulate"; $("sim").classList.remove("on");
+}
+
+// ---- download
+function download() {
+  const d = new Date(), z = n => String(n).padStart(2, "0");
+  const name = `scan-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.csv`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([S.lines.join("\n") + "\n"], { type: "text/csv" }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ================================================================ controls
+$("connect").onclick = connect;
+$("disconnect").onclick = () => { userDisconnected = true; disconnect(); };
+$("download").onclick = download;
+$("sim").onclick = () => { if (sim) { stopSim(); backToHelper(); } else startSim(); };
+$("open").onchange = e => { const f = e.target.files[0]; if (!f) return; f.text().then(t => startReplay(t, f.name)); e.target.value = ""; };
+$("speed").onchange = () => { if (sim) setStatus(`simulated board · ${simSpeed()}× speed`, "sim"); };
+$("status").onclick = () => { if (replay || source === "replay") { stopReplay(); backToHelper(); } };
+try { $("mirror").checked = localStorage.getItem("sonar-mirror") === "1"; } catch (e) {}
+$("mirror").onchange = () => { try { localStorage.setItem("sonar-mirror", $("mirror").checked ? "1" : "0"); } catch (e) {} dirty = true; };
+function applyTheme(t) {
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  readColors(); wfLegend(); dirty = true;
+}
+$("theme").onclick = () => {
+  const next = C.dark ? "light" : "dark";
+  try { localStorage.setItem("sonar-theme", next); } catch (e) {}
+  applyTheme(next);
+};
+$("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {});
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input, select, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "f") $("full").click(); else if (k === "t") $("theme").click();
+  else if (k === "s") $("sim").click(); else if (k === "m") { $("mirror").checked = !$("mirror").checked; $("mirror").onchange(); }
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readColors(); wfLegend(); dirty = true; });
+window.addEventListener("resize", () => { dirty = true; });
+
+// ================================================================ start
+let savedTheme = null;
+try { savedTheme = localStorage.getItem("sonar-theme"); } catch (e) {}
+resetState();
+applyTheme(savedTheme);
+if (VIA_HELPER) {
+  source = "helper";
+  for (const id of ["connect", "disconnect"]) $(id).style.display = "none";
+  setStatus("connecting to demo-server.py …");
+  pollHelper();
+} else {
+  $("tom4").href = "m4-map.html";
+  if (!("serial" in navigator)) {
+    $("connect").disabled = true;
+    $("help").classList.add("show");
+    $("helptext").innerHTML = "This browser can't open serial ports. Use <b>Chrome</b> or <b>Edge</b>, or run " +
+      "<code>python demo-server.py m5</code>. Saved runs and the simulation still work here.";
+  } else {
+    navigator.serial.addEventListener("disconnect", e => { if (e.target === port) disconnect(); });
+    navigator.serial.addEventListener("connect", () => autoConnect());
+    announceNewTab(); setTimeout(autoConnect, 300);
+  }
+}
+// m5-dashboard.html?sim (or ?sim=20 for the speed): start the simulated board right away
+const qs = new URLSearchParams(location.search);
+if (qs.has("sim")) {
+  const sp = qs.get("sim");
+  if (sp && [...$("speed").options].some(o => o.value === sp)) $("speed").value = sp;
+  startSim();
+}
+requestAnimationFrame(frame);
+window.sonar = { take, feed: l => take([l]), state: () => S, startSim, stopSim };   // for testing from the console
+</script>
+</body>
+</html>
