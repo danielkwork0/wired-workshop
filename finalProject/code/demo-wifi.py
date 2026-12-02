@@ -131,7 +131,7 @@ class Web:
         if len(self.lines) > BUFFER_LINES + 50:
             del self.lines[:-BUFFER_LINES]
         parts = line.split(",")
-        if len(parts) == 3 and parts[1].startswith(STICKY):
+        if len(parts) == 3 and any(parts[1].startswith(p) for p in STICKY):
             self.sticky.append(entry)
             if len(self.sticky) > STICKY_LINES + 50:
                 del self.sticky[:-STICKY_LINES]
