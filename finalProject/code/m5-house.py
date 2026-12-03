@@ -7,7 +7,6 @@
 #       BEDROOM     bottom left    sleeps    -> gains lives (much faster once asleep)
 #       PLAYGROUND  top right      plays     -> loses lives
 #       BATHROOM    bottom right             -> loses lives
-#       HALLWAY / PORCH                      -> nothing changes
 #   The longer it stays in a room (dwell), the stronger the effect. At 0 lives
 #   it's game over; a long nap in the bedroom brings it back (or the button).
 #   The LEDs and the buzzer show where it is and what it does. Every line also
@@ -15,16 +14,18 @@
 #
 # THE HOUSE  (A4 landscape, our floor plan; cm from the paper's bottom-left corner)
 #
-#    y 20 +------------+------+-------------+
-#         |  KITCHEN   |  H   | PLAYGROUND  |
-#    y 11 +------------+  A   +-------------+
-#         |  BEDROOM   |  L   |  BATHROOM   |
-#    y  3 +------------+--L---+-------------+
-#              PORCH      [S]                     S = sensor, centred, just below the paper
-#       x 1.5        12.85  16.85          28.2
+#    y 20 +---------------+---------------+
+#         |    KITCHEN    |  PLAYGROUND   |
+#    y 11 +----- door ----+---- door -----+
+#         |    BEDROOM   door  BATHROOM   |
+#    y  3 +---------------+---------------+
+#                        [S]                     S = sensor, centred, just below the paper
+#       x 1.5          14.85             28.2
 #
 #   Each sweep gives the hedgehog's angle and distance; that is turned into
-#   x, y on the paper (hog_x / hog_y) and looked up in the plan above.
+#   x, y on the paper (hog_x / hog_y) and looked up in the plan above. There is
+#   no corridor: every spot of the paper belongs to one of the four rooms (the
+#   strip below the house counts as the room above it).
 #   Hysteresis: it only leaves a room once it is more than WALL_MARGIN_CM past
 #   the room's wall, so it doesn't flicker while sitting on a wall line.
 #   Servo 0° points to the RIGHT when you stand behind the sensor.
@@ -38,7 +39,7 @@
 # THE LEDS AND THE BUZZER
 #   onboard RGB   colour of the room: kitchen orange, bedroom purple breathing
 #                 (slower when asleep), playground rainbow, bathroom blue wave,
-#                 hallway / porch dim white, away off, game over red pulse
+#                 away off, game over red pulse
 #   green LED     on while the hedgehog gains lives, flashes on every new heart
 #   red LED       flashes on every lost heart, blinks faster as lives run low,
 #                 on at game over
@@ -54,7 +55,7 @@
 #
 # OUTPUT (on top of m4-sonar.py's lines)
 #   timestamp_ms,hog_x,<cm> / hog_y,<cm>   where on the paper, every sweep it's found
-#   timestamp_ms,room,<kitchen|bedroom|playground|bathroom|hallway|porch|away>   on every change
+#   timestamp_ms,room,<kitchen|bedroom|playground|bathroom|away>   on every change
 #   timestamp_ms,dwell_ms,<ms>        time spent in the room it just left
 #   timestamp_ms,lives,<x>            every second while it changes, and every sweep
 #   timestamp_ms,heart,<+1|-1>        a whole heart gained / lost
@@ -115,11 +116,10 @@ SENSOR_X_CM = 14.85     # centre of the long edge
 SENSOR_Y_CM = -1.0      # the sensor sits just outside the paper
 HOUSE_X0_CM = 1.5       # outer walls
 HOUSE_X1_CM = 28.2
-HOUSE_Y0_CM = 3.0       # below this: the porch
+HOUSE_Y0_CM = 3.0
 HOUSE_Y1_CM = 20.0
-HALL_X0_CM = 12.85      # hallway walls
-HALL_X1_CM = 16.85
-MID_Y_CM = 11.0         # kitchen / bedroom and playground / bathroom wall
+MID_X_CM = 14.85        # left rooms / right rooms wall
+MID_Y_CM = 11.0         # top rooms / bottom rooms wall
 WALL_MARGIN_CM = 1.0    # hysteresis: this far past a wall before it changes room
 OUTSIDE_CM = 3.0        # further than this outside the house walls -> away
 HOG_RADIUS_CM = 2.0     # the sonar sees the hedgehog's front: add this to reach its middle
@@ -213,7 +213,7 @@ buzzer = PWM(Pin(BUZZER_PIN), freq=1000, duty_u16=0)
 
 NAN = float("nan")
 KITCHEN, BEDROOM, PLAYGROUND, BATHROOM = "kitchen", "bedroom", "playground", "bathroom"
-HALLWAY, PORCH, AWAY = "hallway", "porch", "away"
+AWAY = "away"
 RATES = {KITCHEN: KITCHEN_RATE, BEDROOM: BEDROOM_RATE, PLAYGROUND: PLAYGROUND_RATE,
          BATHROOM: BATHROOM_RATE}
 
@@ -223,8 +223,6 @@ ENTER_TUNE = {
     BEDROOM: [(392, 160), (330, 160), (262, 300)],
     PLAYGROUND: [(880, 60), (0, 30), (880, 60), (1175, 140)],
     BATHROOM: [(1200, 60), (900, 60), (600, 60), (400, 160)],
-    HALLWAY: [(660, 40)],
-    PORCH: [(440, 60), (550, 60)],
     AWAY: [(300, 120), (0, 60), (300, 120)],
 }
 NOM = [(700, 40), (0, 50), (820, 40)]
@@ -333,8 +331,6 @@ class Effects:
             c, lvl = (0, 0.4, 1), 0.55 + 0.45 * math.sin(t * 4)
         elif m == "gameover":
             c, lvl = (1, 0, 0), (1 - math.cos(t * 2)) / 2
-        elif m in (HALLWAY, PORCH):
-            c, lvl = (1, 1, 1), 0.15
         else:
             c, lvl = (0, 0, 0), 0
         pixel[0] = tuple(int(x * lvl * RGB_MAX) for x in c)
@@ -495,17 +491,13 @@ def to_paper(cm, angle):
 
 
 def area(x, y):
-    """Our floor plan: which room (or hallway / porch / away) x, y is in."""
+    """Our floor plan: which room (or away) x, y is in."""
     if (x < HOUSE_X0_CM - OUTSIDE_CM or x > HOUSE_X1_CM + OUTSIDE_CM
             or y > HOUSE_Y1_CM + OUTSIDE_CM):
         return AWAY
-    if y < HOUSE_Y0_CM:
-        return PORCH
-    if x < HALL_X0_CM:
+    if x < MID_X_CM:
         return KITCHEN if y >= MID_Y_CM else BEDROOM
-    if x > HALL_X1_CM:
-        return PLAYGROUND if y >= MID_Y_CM else BATHROOM
-    return HALLWAY
+    return PLAYGROUND if y >= MID_Y_CM else BATHROOM
 
 
 class House:
@@ -737,8 +729,8 @@ try:
                         ("paper_h_cm", PAPER_H_CM), ("sensor_x_cm", SENSOR_X_CM),
                         ("sensor_y_cm", SENSOR_Y_CM), ("house_x0_cm", HOUSE_X0_CM),
                         ("house_x1_cm", HOUSE_X1_CM), ("house_y0_cm", HOUSE_Y0_CM),
-                        ("house_y1_cm", HOUSE_Y1_CM), ("hall_x0_cm", HALL_X0_CM),
-                        ("hall_x1_cm", HALL_X1_CM), ("mid_y_cm", MID_Y_CM),
+                        ("house_y1_cm", HOUSE_Y1_CM), ("mid_x_cm", MID_X_CM),
+                        ("mid_y_cm", MID_Y_CM),
                         ("wall_margin_cm", WALL_MARGIN_CM), ("hog_radius_cm", HOG_RADIUS_CM),
                         ("max_lives", MAX_LIVES),
                         ("start_lives", START_LIVES), ("low_lives", LOW_LIVES),
