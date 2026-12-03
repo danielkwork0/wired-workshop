@@ -46,11 +46,22 @@
 #   buzzer        a jingle per room on entering, then the room's sound (nom nom,
 #                 snoring, play blips, drips), heartbeat when lives are low,
 #                 game over / revive tunes
+#                 (mute / unmute from the laptop: "Buzzer" in m5-house.html)
+#   bedroom fan   a second servo that swings back and forth like a fan,
+#                 on / off from the laptop ("Fan" in m5-house.html)
 #   button        new game
+#
+# THE SCREEN (SSD1306 OLED, 128x64, I2C)
+#   The hedgehog's face: chewing in the kitchen, yawning in bed, Zzz asleep,
+#   bouncing in the playground, sulking in the bathroom, worried when lives
+#   are low, X eyes at game over. During setup it also says what to do.
+#   Driver, once: mpremote mip install ssd1306
 #
 # WIRING (as m4-sonar.py, plus)
 #   GPIO7 --- piezo buzzer (+) ; buzzer (-) --- GND     (passive piezo: PWM tones)
 #   GPIO4 --- push button --- GND                       (internal pull-up)
+#   fan servo (SG90): signal --- GPIO14 ; + --- 5V ; - --- GND
+#   OLED  VCC --- 3V3 ; GND --- GND ; SDA --- GPIO12 ; SCL --- GPIO13
 #   Onboard RGB LED on GPIO48: nothing to wire.
 #
 # OUTPUT (on top of m4-sonar.py's lines)
@@ -60,6 +71,8 @@
 #   timestamp_ms,lives,<x>            every second while it changes, and every sweep
 #   timestamp_ms,heart,<+1|-1>        a whole heart gained / lost
 #   timestamp_ms,asleep,1             fell asleep in the bedroom
+#   timestamp_ms,fan,<1|0>            bedroom fan on / off (laptop's "f")
+#   timestamp_ms,muted,<1|0>          buzzer muted / unmuted (laptop's "b")
 #   timestamp_ms,gameover,1 / revive,1 / newgame,1
 #
 # HOW TO RUN
@@ -83,6 +96,9 @@ SERVO_PIN = 21
 BUZZER_PIN = 7
 RGB_PIN = 48
 BUTTON_PIN = 4
+FAN_PIN = 14
+OLED_SDA_PIN = 12
+OLED_SCL_PIN = 13
 # SONAR SETTINGS
 CENTER_DEG = 90
 RIGHT_END_DEG = 0
@@ -141,20 +157,29 @@ LIVES_EVERY_MS = 1000
 SOUND = True
 BUZZ_DUTY = 8000        # loudness, 0-32768
 RGB_MAX = 60            # brightness of the onboard RGB, 0-255
+OLED_ADDR = 0x3C        # some modules are 0x3D
+OLED_W = 128
+OLED_H = 64
+OLED_EVERY_MS = 150     # a redraw takes ~25 ms, so not on every wait() loop
+FAN_MIN_DEG = 40        # the fan swings between these
+FAN_MAX_DEG = 140
+FAN_PERIOD_MS = 2500    # one swing there and back
 # =============================================================================
 
-from machine import UART, Pin, PWM, time_pulse_us
+from machine import UART, Pin, PWM, I2C, time_pulse_us
+from array import array
 import neopixel
 import math
 import random
 import time
 
 HEAD = ("timestamp_ms", "config_")
-KEEP = ("calib_", "baseline_", "room", "dwell_ms", "gameover", "revive", "newgame", "asleep")
+KEEP = ("calib_", "baseline_", "room", "dwell_ms", "gameover", "revive", "newgame", "asleep",
+        "fan", "muted")
 
 
 class DataPort:
-    """m4-sonar.py's data port; also takes "n" from the laptop = new game."""
+    """m4-sonar.py's data port; also takes "n" (new game), "b" (buzzer mute) and "f" (fan) from the laptop."""
 
     def __init__(self):
         self.uart = UART(DATA_UART, baudrate=DATA_BAUD, tx=DATA_TX_PIN, rx=DATA_RX_PIN)
@@ -162,6 +187,8 @@ class DataPort:
         self.keep = []
         self.recent = []
         self.new_game = False
+        self.toggle_mute = False
+        self.toggle_fan = False
 
     def poll(self):
         if not self.uart.any():
@@ -169,6 +196,10 @@ class DataPort:
         got = self.uart.read() or b""
         if b"n" in got:
             self.new_game = True
+        if b"b" in got:
+            self.toggle_mute = True
+        if b"f" in got:
+            self.toggle_fan = True
         if b"?" in got:
             for old in self.head + self.keep + self.recent:
                 self.uart.write(old + "\n")
@@ -264,11 +295,19 @@ class Effects:
         self.flash_red = 0
         self.flash_green = 0
         self.next_sound = 0
+        self.muted = False
 
     def play(self, tune):
-        if SOUND:
+        if SOUND and not self.muted:
             self.notes = list(tune)
             self.note_end = 0
+
+    def toggle_mute(self, now):
+        self.muted = not self.muted
+        if self.muted:
+            self.notes = []
+            buzzer.duty_u16(0)
+        print("{},muted,{}".format(now, 1 if self.muted else 0))
 
     def flash(self, led, now):
         if led == "red":
@@ -352,19 +391,146 @@ class Effects:
         green.value(0)
 
 
+class Screen:
+    """The hedgehog's face on the OLED, redrawn from wait() every OLED_EVERY_MS."""
+
+    RX, RY = 28, 20            # face ellipse
+    CY = 34
+
+    def __init__(self):
+        self.msg = ""
+        self.next = 0
+        try:
+            import ssd1306
+            i2c = I2C(0, sda=Pin(OLED_SDA_PIN), scl=Pin(OLED_SCL_PIN), freq=400000)
+            self.oled = ssd1306.SSD1306_I2C(OLED_W, OLED_H, i2c, addr=OLED_ADDR)
+        except (ImportError, OSError):
+            self.oled = None
+            print("# no screen on GPIO{} / GPIO{} (or no ssd1306 driver): running without it".format(
+                OLED_SDA_PIN, OLED_SCL_PIN))
+        rx, ry = self.RX, self.RY
+        self.spikes = []
+        for k in range(15):
+            a = math.radians(165 + 15 * k)
+            self.spikes.append(array("h", (
+                int(rx * math.cos(a - 0.13)), int(ry * math.sin(a - 0.13)),
+                int((rx + 9) * math.cos(a)), int((ry + 8) * math.sin(a)),
+                int(rx * math.cos(a + 0.13)), int(ry * math.sin(a + 0.13)))))
+
+    def tick(self, now):
+        if self.oled is None or time.ticks_diff(now, self.next) < 0:
+            return
+        self.next = time.ticks_add(now, OLED_EVERY_MS)
+        o = self.oled
+        o.fill(0)
+        self.face(o, now / 1000)
+        if self.msg and fx.mode in ("setup", AWAY):
+            o.text(self.msg, max(0, (OLED_W - 8 * len(self.msg)) // 2), OLED_H - 8)
+        o.show()
+
+    def face(self, o, t):
+        m = fx.mode
+        asleep = m == BEDROOM and fx.asleep
+        worried = m in RATES and not asleep and fx.lives < LOW_LIVES
+        rx, ry = self.RX, self.RY
+        cx = OLED_W // 2
+        cy = self.CY
+        if m == PLAYGROUND and not worried:
+            cy -= int(3 * abs(math.sin(t * 6)))
+        for pts in self.spikes:
+            o.poly(cx, cy, pts, 1, True)
+        o.ellipse(cx, cy, rx, ry, 0, True)
+        o.ellipse(cx, cy, rx, ry, 1)
+        if m == AWAY:
+            o.text("?", cx - 4, cy - 4)
+            return
+        o.ellipse(cx, cy + 6, 4, 3, 1, True)         # nose
+
+        if m == "gameover":
+            eye = "x"
+        elif asleep or (t % 4) < 0.2:
+            eye = "shut"
+        elif m == BEDROOM:
+            eye = "sleepy"
+        else:
+            eye = "open"
+        ey = cy - 4
+        for side in (-1, 1):
+            ex = cx + side * 11
+            if eye == "open":
+                o.ellipse(ex, ey, 3, 4, 1, True)
+                o.pixel(ex + 1, ey - 2, 0)
+            elif eye == "shut":
+                o.ellipse(ex, ey, 4, 2, 1, False, 12)
+            elif eye == "sleepy":
+                o.hline(ex - 4, ey, 9, 1)
+                o.ellipse(ex, ey, 3, 2, 1, True, 12)
+            else:
+                o.line(ex - 3, ey - 3, ex + 3, ey + 3, 1)
+                o.line(ex - 3, ey + 3, ex + 3, ey - 3, 1)
+            if worried:
+                o.line(ex + 4 * side, ey - 7, ex - 3 * side, ey - 10, 1)
+
+        my = cy + 12
+        if m == "gameover":
+            o.hline(cx - 5, my, 11, 1)
+        elif worried or m == BATHROOM:
+            o.ellipse(cx, my + 3, 5, 3, 1, False, 3)
+        elif m == PLAYGROUND:
+            o.ellipse(cx, my - 1, 8, 5, 1, True, 12)
+        elif m == KITCHEN:
+            if int(t * 4) % 2:
+                o.ellipse(cx, my, 3, 2, 1, True)
+            else:
+                o.hline(cx - 3, my, 7, 1)
+        elif asleep:
+            o.ellipse(cx, my, 2, 1, 1)
+        elif m == BEDROOM:
+            o.ellipse(cx, my, 3, 3, 1, True)
+        else:
+            o.ellipse(cx, my - 2, 5, 3, 1, False, 12)
+
+        if asleep:
+            for i in range(int(t * 2) % 3 + 1):
+                o.text("Z" if i == 2 else "z", cx + rx + 4 + i * 6, cy - 14 - i * 8)
+        elif worried:
+            o.ellipse(cx + 20, cy - 3, 2, 3, 1, True)
+            o.pixel(cx + 20, cy - 7, 1)
+        elif m == BATHROOM:
+            for x0, ph in ((14, 0), (112, 0.5)):
+                y = int(((t * 0.8 + ph) % 1) * OLED_H)
+                o.ellipse(x0, y, 1, 2, 1, True)
+                o.pixel(x0, y - 3, 1)
+
+    def off(self):
+        if self.oled:
+            self.oled.fill(0)
+            self.oled.show()
+            self.oled = None
+
+
 fx = Effects()
+screen = Screen()
 house = None
 pressed_at = None
 
 
 def wait(ms):
-    """sleep_ms that keeps the LEDs, buzzer, lives, button and laptop commands going."""
+    """sleep_ms that keeps the LEDs, screen, fan, buzzer, lives, button and laptop commands going."""
     global pressed_at
     end = time.ticks_add(time.ticks_ms(), ms)
     while True:
         now = time.ticks_ms()
         fx.tick(now)
+        screen.tick(now)
+        fan.tick(now)
         data.poll()
+        if data.toggle_mute:
+            data.toggle_mute = False
+            fx.toggle_mute(now)
+        if data.toggle_fan:
+            data.toggle_fan = False
+            fan.toggle(now)
         if house:
             house.tick(now)
             if button.value() == 0:
@@ -398,6 +564,30 @@ def write_angle(angle):
     global servo_at
     servo.duty_u16(duty_for(angle))
     servo_at = angle
+
+
+class Fan:
+    """The bedroom fan: a second servo swinging between FAN_MIN_DEG and FAN_MAX_DEG."""
+
+    def __init__(self):
+        self.servo = PWM(Pin(FAN_PIN), freq=50, duty_u16=duty_for(FAN_MIN_DEG))
+        self.on = False
+
+    def toggle(self, now):
+        self.on = not self.on
+        print("{},fan,{}".format(now, 1 if self.on else 0))
+
+    def tick(self, now):
+        if self.on:
+            swing = (1 - math.cos(2 * math.pi * (now % FAN_PERIOD_MS) / FAN_PERIOD_MS)) / 2
+            self.servo.duty_u16(duty_for(FAN_MIN_DEG + (FAN_MAX_DEG - FAN_MIN_DEG) * swing))
+
+    def off(self):
+        self.on = False
+        self.servo.duty_u16(duty_for(FAN_MIN_DEG))
+
+
+fan = Fan()
 
 
 def move_to(angle):
@@ -434,6 +624,7 @@ def read_cm():
 
 def calibrate():
     print("# calibrating: keep the object at {:.0f} cm, straight ahead".format(CALIB_CM))
+    screen.msg = "object at {:.0f}cm".format(CALIB_CM)
     red.value(1)
     green.value(1)
     samples = []
@@ -651,6 +842,7 @@ def main():
 
     print("# calibration done: take the object OUT, keep the house EMPTY "
           "for the first {} sweeps (baseline)".format(BASELINE_SWEEPS))
+    screen.msg = "keep it EMPTY"
     for _ in range(CLEAR_MS // 500):
         green.value(1)
         wait(250)
@@ -704,6 +896,7 @@ def main():
                         print("{},baseline_{},{:.1f}".format(now, a, baseline[a]))
                     house = House(now)
                     print("# baseline done, put the hedgehog in the house")
+                    screen.msg = "put hog in!"
                 continue
             print("{},target_angle,{:.0f}".format(now, target_angle))
             print("{},target_cm,{:.1f}".format(now, target_cm))
@@ -715,6 +908,8 @@ def main():
         fx.notes = []
         fx.mode = "setup"
         fx.off()
+        screen.off()
+        fan.off()
         move_to(CENTER_DEG)
         print("# stopped after {} sweeps, holding 90 degrees".format(sweep))
         if h:

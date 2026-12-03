@@ -17,7 +17,7 @@
     The floor plan and game rules come from the board's config_ lines,
     so change them in m5-house.py only.
 
-  KEYS   S demo · N new game · M sound · F full screen · L board output
+  KEYS   S demo · N new game · B board buzzer · V bedroom fan · M sound · F full screen · L board output
 -->
 <html lang="en">
 <head>
@@ -167,6 +167,8 @@
       <option value="1">1×</option><option value="2">2×</option><option value="5" selected>5×</option><option value="20">20×</option>
     </select>
     <button id="newgame" title="Same as the board's button (N)">↻ New game</button>
+    <button id="buzzer" title="Mute / unmute the board's buzzer (B)">🔔 Buzzer</button>
+    <button id="fan" title="The bedroom fan on / off (V)">🌀 Fan</button>
     <button id="sound" title="The buzzer's tunes on the laptop too (M)">🔇</button>
     <button id="full" title="Full screen (F)">⛶</button>
     <button id="logBtn" title="Board output (L)">⌨</button>
@@ -217,7 +219,7 @@ function rateFor(cfg, room, asleep, dwellMs) {
 let S, bestMs = 0;
 function resetState() {
   S = { cfg: { ...DEFAULT_CFG }, configSeen: false, calibN: 0, calibOffset: NaN, sweeps: 0, baselineDone: false,
-        beam: null, hogX: NaN, hogY: NaN, room: null, roomSince: null, asleep: false, dead: false,
+        beam: null, hogX: NaN, hogY: NaN, room: null, roomSince: null, asleep: false, dead: false, fan: false, muted: false,
         lives: NaN, games: 0, aliveFrom: null, aliveTo: null, lastT: null, lastArr: 0, stopped: false, warn: "" };
   logBox.textContent = ""; logQueue = [];
 }
@@ -261,6 +263,8 @@ function feed(raw) {
     soundQueue.push("room:" + val); return;
   }
   if (key === "asleep") { S.asleep = true; return; }
+  if (key === "fan") { S.fan = val === "1"; banner(S.fan ? "🌀 Fan on" : "Fan off", "#fff"); return; }
+  if (key === "muted") { S.muted = val === "1"; banner(S.muted ? "🔕 Buzzer muted" : "🔔 Buzzer on", "#fff"); return; }
   if (key === "heart") {
     const up = val.startsWith("+") || val === "1";
     retrigger($("heartsBox"), up ? "gain" : "hit");
@@ -582,7 +586,9 @@ function frame(nowW) {
   if (dirty || nowW - slowT > 250) {
     slowT = nowW;
     flushLog(); updateHearts(); updateBadge(); updateScore(); updateOverlay();
-    $("newgame").disabled = phase() !== "live";
+    $("newgame").disabled = $("buzzer").disabled = $("fan").disabled = phase() !== "live";
+    $("fan").classList.toggle("on", S.fan);
+    $("buzzer").textContent = S.muted ? "🔕 Buzzer" : "🔔 Buzzer"; $("buzzer").classList.toggle("on", S.muted);
     dirty = false;
   }
   playSounds();
@@ -666,6 +672,8 @@ function setConnected(on) {
   $("connect").disabled = on; $("disconnect").disabled = !on;
 }
 function newGame() { if (sim) sim.newGame(); else send("n"); }
+function toggleBuzzer() { if (sim) take([`${S.lastT},muted,${S.muted ? 0 : 1}`]); else send("b"); }
+function toggleFan() { if (sim) take([`${S.lastT},fan,${S.fan ? 0 : 1}`]); else send("f"); }
 
 // ---- simulated board + hedgehog: same lines, same rules as m5-house.py
 let sim = null;
@@ -833,6 +841,8 @@ $("disconnect").onclick = () => { userDisconnected = true; disconnect(); };
 $("sim").onclick = () => { if (sim) { stopSim(); backToHelper(); } else startSim(); };
 $("speed").onchange = () => { if (sim) setStatus(`demo · ${simSpeed()}× speed`, "sim"); };
 $("newgame").onclick = newGame;
+$("buzzer").onclick = toggleBuzzer;
+$("fan").onclick = toggleFan;
 $("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {});
 $("logBtn").onclick = () => { logBox.classList.toggle("show"); $("logBtn").classList.toggle("on"); logBox.scrollTop = logBox.scrollHeight; };
 document.addEventListener("keydown", e => {
@@ -841,6 +851,8 @@ document.addEventListener("keydown", e => {
   if (k === "f") $("full").click(); else if (k === "s") $("sim").click(); else if (k === "m") $("sound").click();
   else if (k === "l") $("logBtn").click();
   else if (k === "n" && !$("newgame").disabled) $("newgame").click();
+  else if (k === "b" && !$("buzzer").disabled) $("buzzer").click();
+  else if (k === "v" && !$("fan").disabled) $("fan").click();
 });
 
 // ================================================================ start
