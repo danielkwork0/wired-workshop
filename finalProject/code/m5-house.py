@@ -3,12 +3,20 @@
 # WHAT IT DOES
 #   The sonar of m4-sonar.py looks over a house painted on an A4 sheet and
 #   follows the hedgehog (the target) from room to room:
-#       KITCHEN     top left       eats      -> gains lives
-#       BEDROOM     bottom left    sleeps    -> gains lives (much faster once asleep)
-#       PLAYGROUND  top right      plays     -> loses lives
-#       BATHROOM    bottom right             -> loses lives
+#       KITCHEN     top left       eats      -> gains lives, fills the FOOD bar
+#       BEDROOM     bottom left    sleeps    -> gains lives (much faster once asleep),
+#                                               fills the SLEEP bar
+#       PLAYGROUND  top right      plays     -> loses lives, empties all bars faster
+#       BATHROOM    bottom right   bathes    -> fills the CLEAN bar
 #   The longer it stays in a room (dwell), the stronger the effect. At 0 lives
 #   it's game over; a long nap in the bedroom brings it back (or the button).
+#
+# THE NEEDS: food, clean, sleep
+#   Three bars from 0 to 1, each with 2 LEDs: both on = full (BAR_FULL or more),
+#   one on = half (BAR_HALF or more), none = empty. Every bar slowly runs down
+#   (x PLAYGROUND_DRAIN_X while playing) and only fills in its own room, faster
+#   the longer it stays (same dwell boost as the lives). Every empty bar costs
+#   EMPTY_BAR_RATE lives per minute, wherever the hedgehog is.
 #   The LEDs and the buzzer show where it is and what it does. Every line also
 #   goes out of the second USB-C port to m5-house.html, the live house on the laptop.
 #
@@ -63,6 +71,10 @@
 #   GPIO4 --- push button --- GND                       (internal pull-up)
 #   fan servo (SG90 360 / FS90R): orange signal --- GPIO14 ; + --- 5V ; - --- GND
 #   OLED  VCC --- 3V3 ; GND --- GND ; SDA --- GPIO12 ; SCL --- GPIO13
+#   need LEDs, each: GPIO --- 220 ohm --- LED long leg ; short leg --- GND
+#       food   GPIO1 (1st LED) / GPIO2 (2nd)
+#       clean  GPIO10 / GPIO11
+#       sleep  GPIO15 / GPIO16
 #   Onboard RGB LED on GPIO48: nothing to wire.
 #
 # OUTPUT (on top of m4-sonar.py's lines)
@@ -72,6 +84,7 @@
 #   timestamp_ms,lives,<x>            every second while it changes, and every sweep
 #   timestamp_ms,heart,<+1|-1>        a whole heart gained / lost
 #   timestamp_ms,asleep,1             fell asleep in the bedroom
+#   timestamp_ms,bar_<food|clean|sleep>,<0-1>   every second, and every sweep
 #   timestamp_ms,fan,<1|0>            bedroom fan on / off (laptop's "f")
 #   timestamp_ms,muted,<1|0>          buzzer muted / unmuted (laptop's "m" / "u")
 #   timestamp_ms,gameover,1 / revive,1 / newgame,1
@@ -100,6 +113,9 @@ BUTTON_PIN = 4
 FAN_PIN = 14
 OLED_SDA_PIN = 12
 OLED_SCL_PIN = 13
+FOOD_LED_PINS = (1, 2)
+CLEAN_LED_PINS = (10, 11)
+SLEEP_LED_PINS = (15, 16)
 # SONAR SETTINGS
 CENTER_DEG = 90
 RIGHT_END_DEG = 0
@@ -149,12 +165,25 @@ KITCHEN_RATE = 2.0      # lives per minute (before the dwell boost)
 BEDROOM_RATE = 0.5      # awake
 ASLEEP_RATE = 4.0       # asleep
 PLAYGROUND_RATE = -3.0
-BATHROOM_RATE = -4.0
+BATHROOM_RATE = 0.0
 SLEEP_MS = 8000         # in bed this long -> asleep
 DWELL_RAMP_S = 20       # the effect grows +100 % every this many seconds in the room
 DWELL_MAX_X = 3         # ... up to this many times the base rate
 REVIVE_MS = 10000       # after game over: a nap this long in the bedroom revives it
 LIVES_EVERY_MS = 1000
+# NEEDS SETTINGS (bars from 0 = empty to 1 = full; rates in bars per minute)
+BAR_START = 0.7
+BAR_FULL = 0.75         # both LEDs from here
+BAR_HALF = 0.25         # one LED from here, none (and losing lives) below
+FOOD_FILL = 1.0         # in the kitchen (before the dwell boost)
+CLEAN_FILL = 1.0        # in the bathroom
+SLEEP_FILL = 0.3        # in the bedroom, awake
+ASLEEP_FILL = 1.2       # in the bedroom, asleep
+FOOD_DRAIN = 0.25       # everywhere else
+CLEAN_DRAIN = 0.15
+SLEEP_DRAIN = 0.2
+PLAYGROUND_DRAIN_X = 2  # playing drains all bars this many times faster
+EMPTY_BAR_RATE = -1.0   # lives per minute for every empty bar
 SOUND = True
 BUZZ_DUTY = 8000        # loudness, 0-32768
 RGB_MAX = 60            # brightness of the onboard RGB, 0-255
@@ -248,12 +277,17 @@ green = Pin(GREEN_PIN, Pin.OUT, value=0)
 button = Pin(BUTTON_PIN, Pin.IN, Pin.PULL_UP)
 pixel = neopixel.NeoPixel(Pin(RGB_PIN), 1)
 buzzer = PWM(Pin(BUZZER_PIN), freq=1000, duty_u16=0)
+bar_leds = {name: [Pin(p, Pin.OUT, value=0) for p in pins] for name, pins in
+            (("food", FOOD_LED_PINS), ("clean", CLEAN_LED_PINS), ("sleep", SLEEP_LED_PINS))}
 
 NAN = float("nan")
 KITCHEN, BEDROOM, PLAYGROUND, BATHROOM = "kitchen", "bedroom", "playground", "bathroom"
 AWAY = "away"
 RATES = {KITCHEN: KITCHEN_RATE, BEDROOM: BEDROOM_RATE, PLAYGROUND: PLAYGROUND_RATE,
          BATHROOM: BATHROOM_RATE}
+# need -> (the room that fills it, fill, drain)
+NEEDS = {"food": (KITCHEN, FOOD_FILL, FOOD_DRAIN), "clean": (BATHROOM, CLEAN_FILL, CLEAN_DRAIN),
+         "sleep": (BEDROOM, SLEEP_FILL, SLEEP_DRAIN)}
 
 # (Hz, ms) - 0 Hz is a rest
 ENTER_TUNE = {
@@ -303,6 +337,7 @@ class Effects:
         self.flash_green = 0
         self.next_sound = 0
         self.muted = False
+        self.bars = {}
 
     def play(self, tune):
         if SOUND and not self.muted:
@@ -390,12 +425,20 @@ class Effects:
         red.value(1 if r else 0)
         green.value(1 if g else 0)
 
+        for name, value in self.bars.items():
+            lit = 2 if value >= BAR_FULL else 1 if value >= BAR_HALF else 0
+            for i, led in enumerate(bar_leds[name]):
+                led.value(1 if i < lit else 0)
+
     def off(self):
         buzzer.duty_u16(0)
         pixel[0] = (0, 0, 0)
         pixel.write()
         red.value(0)
         green.value(0)
+        for leds in bar_leds.values():
+            for led in leds:
+                led.value(0)
 
 
 class SSD1306(framebuf.FrameBuffer):
@@ -814,13 +857,16 @@ class House:
         self.since = now
         self.last = now
         self.last_print = now
+        self.last_bars = now
         self.lost = 0
+        self.bars = fx.bars = {name: BAR_START for name in NEEDS}
         fx.mode = AWAY
         fx.lives = self.lives
         fx.gaining = False
         fx.play(HAPPY)
         print("{},newgame,{}".format(now, self.games))
         print("{},lives,{:.2f}".format(now, self.lives))
+        self.print_bars(now)
 
     def classify(self, x, y):
         if is_nan(x):
@@ -833,15 +879,36 @@ class House:
                 return self.room   # still within WALL_MARGIN_CM of its room
         return area(x, y)
 
-    def rate(self, now):
-        if self.dead or self.room not in RATES:
-            return 0
-        if self.room == BEDROOM:
-            base = ASLEEP_RATE if self.asleep else BEDROOM_RATE
-        else:
-            base = RATES[self.room]
+    def boost(self, now):
         dwell_s = time.ticks_diff(now, self.since) / 1000
-        return base * min(1 + dwell_s / DWELL_RAMP_S, DWELL_MAX_X)
+        return min(1 + dwell_s / DWELL_RAMP_S, DWELL_MAX_X)
+
+    def rate(self, now):
+        if self.dead:
+            return 0
+        r = EMPTY_BAR_RATE * sum(1 for v in self.bars.values() if v < BAR_HALF)
+        if self.room in RATES:
+            if self.room == BEDROOM:
+                base = ASLEEP_RATE if self.asleep else BEDROOM_RATE
+            else:
+                base = RATES[self.room]
+            r += base * self.boost(now)
+        return r
+
+    def update_bars(self, now, dt):
+        for name, (room, fill, drain) in NEEDS.items():
+            if self.room == room:
+                d = (ASLEEP_FILL if room == BEDROOM and self.asleep else fill) * self.boost(now)
+            else:
+                d = -drain * (PLAYGROUND_DRAIN_X if self.room == PLAYGROUND else 1)
+            self.bars[name] = max(0.0, min(1.0, self.bars[name] + d * dt / 60000))
+        if time.ticks_diff(now, self.last_bars) >= LIVES_EVERY_MS:
+            self.print_bars(now)
+
+    def print_bars(self, now):
+        self.last_bars = now
+        for name in NEEDS:
+            print("{},bar_{},{:.2f}".format(now, name, self.bars[name]))
 
     def tick(self, now):
         dt = time.ticks_diff(now, self.last)
@@ -862,6 +929,7 @@ class House:
                 print("{},revive,1".format(now))
                 print("{},lives,{:.2f}".format(now, self.lives))
             return
+        self.update_bars(now, dt)
         r = self.rate(now)
         fx.gaining = r > 0
         if r == 0:
@@ -910,6 +978,7 @@ class House:
             print("{},room,{}".format(now, room))
         print("{},lives,{:.2f}".format(now, self.lives))
         self.last_print = now
+        self.print_bars(now)
 
 
 def self_test():
@@ -922,6 +991,12 @@ def self_test():
         pixel[0] = c
         pixel.write()
         wait(200)
+    for name in NEEDS:
+        for led in bar_leds[name]:
+            led.value(1)
+            wait(150)
+        for led in bar_leds[name]:
+            led.value(0)
     fx.play(HAPPY)
     wait(700)
 
@@ -1040,7 +1115,13 @@ try:
                         ("asleep_rate", ASLEEP_RATE), ("playground_rate", PLAYGROUND_RATE),
                         ("bathroom_rate", BATHROOM_RATE), ("sleep_ms", SLEEP_MS),
                         ("dwell_ramp_s", DWELL_RAMP_S), ("dwell_max_x", DWELL_MAX_X),
-                        ("revive_ms", REVIVE_MS)):
+                        ("revive_ms", REVIVE_MS), ("bar_start", BAR_START),
+                        ("bar_full", BAR_FULL), ("bar_half", BAR_HALF), ("food_fill", FOOD_FILL),
+                        ("clean_fill", CLEAN_FILL), ("sleep_fill", SLEEP_FILL),
+                        ("asleep_fill", ASLEEP_FILL), ("food_drain", FOOD_DRAIN),
+                        ("clean_drain", CLEAN_DRAIN), ("sleep_drain", SLEEP_DRAIN),
+                        ("playground_drain_x", PLAYGROUND_DRAIN_X),
+                        ("empty_bar_rate", EMPTY_BAR_RATE)):
         print("{},config_{},{}".format(time.ticks_ms(), name, value))
     main()
 finally:

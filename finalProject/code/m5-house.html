@@ -43,7 +43,7 @@
   .panel { background: var(--cream); border: 3px solid var(--ink); border-radius: 18px; box-shadow: 0 5px 0 var(--ink); }
 
   /* ---------- top HUD */
-  #hud { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; padding: 14px 18px 4px; align-items: stretch; z-index: 2; }
+  #hud { display: grid; grid-template-columns: auto auto 1fr auto; gap: 14px; padding: 14px 18px 4px; align-items: stretch; z-index: 2; }
   #heartsBox { padding: 8px 14px; display: flex; align-items: center; gap: 10px; }
   #hearts { display: flex; gap: 4px; }
   .heart { width: 42px; height: 38px; position: relative; transition: transform .2s; }
@@ -52,6 +52,13 @@
   #heartsBox.hit { animation: shake .4s; }
   #heartsBox.gain .heart { animation: pop .45s; }
   #trend { font-size: 18px; font-weight: 900; letter-spacing: -2px; min-width: 40px; }
+  #needs { display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 6px 12px; min-width: 150px; }
+  .need { display: grid; grid-template-columns: 20px 1fr 26px; align-items: center; gap: 6px; font-size: 14px; }
+  .need .track { height: 10px; border-radius: 6px; background: #eadfcd; border: 2px solid var(--ink); overflow: hidden; }
+  .need .track i { display: block; height: 100%; width: 0; transition: width .3s, background .3s; }
+  .need .dots { font-size: 9px; letter-spacing: 1px; color: #d9cbb5; }
+  .need .dots b { color: var(--gold); text-shadow: 0 0 3px var(--gold); font-weight: 400; }
+  .need.empty { animation: beat 1s infinite; }
   @keyframes beat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.15); } 30% { transform: scale(1); } }
   @keyframes shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-8px); } 40% { transform: translateX(8px); }
                      60% { transform: translateX(-5px); } 80% { transform: translateX(5px); } }
@@ -123,7 +130,7 @@
   #log.show { display: block; }
 
   @media (max-width: 860px) {
-    #hud { grid-template-columns: 1fr auto; } #badge { grid-column: 1 / -1; grid-row: 2; width: 100%; }
+    #hud { grid-template-columns: auto 1fr auto; } #badge { grid-column: 1 / -1; grid-row: 2; width: 100%; }
     .heart { width: 32px; height: 29px; }
   }
 </style>
@@ -132,6 +139,7 @@
 <div id="app">
   <div id="hud">
     <div id="heartsBox" class="panel"><div id="hearts"></div><span id="trend"></span></div>
+    <div id="needs" class="panel"></div>
     <div id="badge" class="panel">
       <div id="roomIcon">🦔</div>
       <div class="txt">
@@ -186,12 +194,18 @@ const DEFAULT_CFG = { max_cm: 45, baseline_sweeps: 2, calib_cm: 20, calib_n: 10,
   step_deg: 10, paper_w_cm: 29.7, paper_h_cm: 21, sensor_x_cm: 14.85, sensor_y_cm: -1, house_x0_cm: 1.5,
   house_x1_cm: 28.2, house_y0_cm: 3, house_y1_cm: 20, mid_x_cm: 14.85, mid_y_cm: 11,
   wall_margin_cm: 1, hog_radius_cm: 2, max_lives: 5, start_lives: 3, low_lives: 1.5,
-  kitchen_rate: 2, bedroom_rate: 0.5, asleep_rate: 4, playground_rate: -3, bathroom_rate: -4,
-  sleep_ms: 8000, dwell_ramp_s: 20, dwell_max_x: 3, revive_ms: 10000 };
+  kitchen_rate: 2, bedroom_rate: 0.5, asleep_rate: 4, playground_rate: -3, bathroom_rate: 0,
+  sleep_ms: 8000, dwell_ramp_s: 20, dwell_max_x: 3, revive_ms: 10000,
+  bar_start: 0.7, bar_full: 0.75, bar_half: 0.25, food_fill: 1, clean_fill: 1, sleep_fill: 0.3, asleep_fill: 1.2,
+  food_drain: 0.25, clean_drain: 0.15, sleep_drain: 0.2, playground_drain_x: 2, empty_bar_rate: -1 };
 const ROOMS = ["kitchen", "bedroom", "playground", "bathroom"];
 const NAME = { kitchen: "Kitchen", bedroom: "Bedroom", playground: "Playground", bathroom: "Bathroom", away: "Away" };
 const ICON = { kitchen: "🍎", bedroom: "🛏️", playground: "⚽", bathroom: "🛁", away: "❔" };
-const GAIN = { kitchen: true, bedroom: true, playground: false, bathroom: false };
+const GAIN = { kitchen: true, bedroom: true, playground: false, bathroom: true };
+// need -> the room that fills it (NEEDS in m5-house.py)
+const NEEDS = { food: "kitchen", clean: "bathroom", sleep: "bedroom" };
+const NEED_ICON = { food: "🍎", clean: "🛁", sleep: "💤" };
+const NEED_COL = { food: "#f29b38", clean: "#3f8fe0", sleep: "#8d6ad8" };
 const COL = { kitchen: "#f29b38", bedroom: "#8d6ad8", playground: "#4fae3d", bathroom: "#3f8fe0", away: "#9a9088",
               ink: "#3b2a20", wall: "#5a3d2b", cream: "#fff8ec", good: "#2fa84f", bad: "#e0464a", heart: "#ef3b55" };
 
@@ -207,11 +221,19 @@ const fmtClock = ms => { if (!fin(ms)) return "0:00"; const s = Math.max(0, Math
 function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
 function retrigger(el, cls) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
 
-// the board's formula (House.rate in m5-house.py)
-function rateFor(cfg, room, asleep, dwellMs) {
-  if (!(room in GAIN)) return 0;
-  const base = room === "bedroom" ? (asleep ? cfg.asleep_rate : cfg.bedroom_rate) : cfg[room + "_rate"];
-  return base * Math.min(1 + dwellMs / 1000 / cfg.dwell_ramp_s, cfg.dwell_max_x);
+// the board's formulas (House.rate / House.update_bars in m5-house.py)
+const boostFor = (cfg, dwellMs) => Math.min(1 + dwellMs / 1000 / cfg.dwell_ramp_s, cfg.dwell_max_x);
+function rateFor(cfg, room, asleep, dwellMs, bars) {
+  let r = cfg.empty_bar_rate * Object.values(bars).filter(v => v < cfg.bar_half).length;
+  if (room in GAIN) r += (room === "bedroom" ? (asleep ? cfg.asleep_rate : cfg.bedroom_rate) : cfg[room + "_rate"]) * boostFor(cfg, dwellMs);
+  return r;
+}
+function stepBars(cfg, room, asleep, dwellMs, bars, dt) {
+  for (const [need, home] of Object.entries(NEEDS)) {
+    const d = room === home ? (need === "sleep" && asleep ? cfg.asleep_fill : cfg[need + "_fill"]) * boostFor(cfg, dwellMs)
+                            : -cfg[need + "_drain"] * (room === "playground" ? cfg.playground_drain_x : 1);
+    bars[need] = clamp(bars[need] + d * dt / 60000, 0, 1);
+  }
 }
 
 // ================================================================ state
@@ -219,6 +241,7 @@ let S, bestMs = 0;
 function resetState() {
   S = { cfg: { ...DEFAULT_CFG }, configSeen: false, calibN: 0, calibOffset: NaN, sweeps: 0, baselineDone: false,
         beam: null, hogX: NaN, hogY: NaN, room: null, roomSince: null, asleep: false, dead: false, fan: false, muted: false,
+        bars: { food: NaN, clean: NaN, sleep: NaN },
         lives: NaN, games: 0, aliveFrom: null, aliveTo: null, lastT: null, lastArr: 0, stopped: false, warn: "" };
   logBox.textContent = ""; logQueue = [];
 }
@@ -262,6 +285,12 @@ function feed(raw) {
     soundQueue.push("room:" + val); return;
   }
   if (key === "asleep") { S.asleep = true; return; }
+  if (key.startsWith("bar_")) {
+    const need = key.slice(4), v = num(val), old = S.bars[need];
+    if (fin(old) && old >= S.cfg.bar_half && v < S.cfg.bar_half && !S.dead)
+      banner({ food: "🍎 So hungry!", clean: "🛁 Needs a bath!", sleep: "💤 So tired!" }[need], NEED_COL[need]);
+    S.bars[need] = v; return;
+  }
   if (key === "fan") { S.fan = val === "1"; banner(S.fan ? "🌀 Fan on" : "Fan off", "#fff"); return; }
   if (key === "muted") { S.muted = val === "1"; return; }
   if (key === "heart") {
@@ -402,7 +431,7 @@ function drawHouse(nowW) {
   for (const room of ROOMS) {
     const [x0, , x1, y1] = R[room];
     c.globalAlpha = live && S.room !== room ? 0.75 : 1;
-    plate(c, X((x0 + x1) / 2), Y(y1 - 1.6), `${NAME[room]}  ${GAIN[room] ? "+" : "−"}♥`, COL[room], u * 0.72);
+    plate(c, X((x0 + x1) / 2), Y(y1 - 1.6), `${NAME[room]}  ${{ kitchen: "+♥ +🍎", bedroom: "+♥ +💤", playground: "−♥", bathroom: "+🛁" }[room]}`, COL[room], u * 0.72);
     c.globalAlpha = 1;
   }
   // sensor
@@ -457,7 +486,7 @@ function updateHearts() {
   const L = fin(S.lives) ? S.lives : 0;
   for (let i = 0; i < max; i++) box.querySelector(`#hc${i} rect`).setAttribute("width", (clamp(L - i, 0, 1) * 24).toFixed(2));
   const now = boardNow(), r = S.dead || phase() !== "live" ? 0 :
-    rateFor(S.cfg, S.room, S.asleep, now != null && S.roomSince != null ? now - S.roomSince : 0);
+    rateFor(S.cfg, S.room, S.asleep, now != null && S.roomSince != null ? now - S.roomSince : 0, liveBars());
   const n = !r ? 0 : Math.abs(r) < 1.5 ? 1 : Math.abs(r) < 5 ? 2 : 3;
   $("trend").textContent = (r > 0 ? "▲" : "▼").repeat(n);
   $("trend").style.color = r > 0 ? COL.good : COL.bad;
@@ -468,6 +497,19 @@ function setBar(id, f, colour) {
   box.style.display = f == null ? "none" : "block";
   if (f != null) { fill.style.width = (clamp(f, 0, 1) * 100).toFixed(1) + "%"; fill.style.background = colour; }
 }
+function liveBars() { const b = {}; for (const n in NEEDS) b[n] = fin(S.bars[n]) ? S.bars[n] : 1; return b; }
+function updateNeeds() {
+  const box = $("needs"), k = S.cfg;
+  if (!box.children.length) for (const n in NEEDS) box.insertAdjacentHTML("beforeend",
+    `<div class="need" id="need_${n}" title="${n}"><span>${NEED_ICON[n]}</span><div class="track"><i></i></div><span class="dots"></span></div>`);
+  for (const n in NEEDS) {
+    const v = S.bars[n], row = $("need_" + n), lit = !fin(v) ? 0 : v >= k.bar_full ? 2 : v >= k.bar_half ? 1 : 0;
+    row.querySelector("i").style.width = (fin(v) ? v * 100 : 0).toFixed(1) + "%";
+    row.querySelector("i").style.background = lit === 0 ? COL.bad : NEED_COL[n];
+    row.querySelector(".dots").innerHTML = "<b>●</b>".repeat(lit) + "●".repeat(2 - lit);
+    row.classList.toggle("empty", fin(v) && lit === 0 && !S.dead && phase() === "live");
+  }
+}
 function updateBadge() {
   const now = boardNow(), ph = phase(), k = S.cfg, badge = $("badge");
   let icon = "🦔", name = "Hedgehog House", mood = "", col = COL.ink, bar = null, combo = "";
@@ -476,7 +518,7 @@ function updateBadge() {
     const d = now - S.roomSince;
     icon = ICON[S.room] || "❔"; name = NAME[S.room] || S.room; col = COL[S.room] || COL.ink;
     if (S.dead) mood = S.room === "bedroom" ? "napping… almost back!" : "out of hearts · carry it to bed";
-    else mood = { kitchen: "munching yummy snacks", playground: "playing hard! careful…", bathroom: "splish splash… brrr",
+    else mood = { kitchen: "munching yummy snacks", playground: "playing hard! careful…", bathroom: "splish splash… getting clean",
                   away: "where's the hedgehog?", bedroom: S.asleep ? "fast asleep · hearts refill fast" : "getting cozy…" }[S.room] || "";
     if (!S.dead && S.room === "bedroom" && !S.asleep) bar = d / k.sleep_ms;
     if (!S.dead && S.room in GAIN) {
@@ -601,7 +643,7 @@ function frame(nowW) {
   drawHouse(nowW);
   if (dirty || nowW - slowT > 250) {
     slowT = nowW;
-    flushLog(); updateHearts(); updateBadge(); updateScore(); updateOverlay();
+    flushLog(); updateHearts(); updateNeeds(); updateBadge(); updateScore(); updateOverlay();
     $("newgame").disabled = $("fan").disabled = phase() !== "live";
     $("fan").classList.toggle("on", S.fan);
     syncMute();
@@ -743,11 +785,13 @@ function* simBoard() {
   };
 
   // House from m5-house.py
-  const H = { games: 0, lives, dead: false, asleep: false, room: null, since: t, last: t, lastPrint: t, lost: 0 };
+  const H = { games: 0, lives, dead: false, asleep: false, room: null, since: t, last: t, lastPrint: t, lastBars: t, lost: 0, bars: {} };
   const out = [];
+  const printBars = now => { H.lastBars = now; for (const n in NEEDS) out.push(`${now},bar_${n},${f2(H.bars[n])}`); };
   const newGame = now => { H.games++; H.lives = K.start_lives; H.dead = false; H.asleep = false; H.room = null; H.since = now; H.last = now; H.lost = 0;
-    out.push(`${now},newgame,${H.games}`, `${now},lives,${f2(H.lives)}`); };
-  const rate = now => H.dead || !(H.room in GAIN) ? 0 : rateFor(K, H.room, H.asleep, now - H.since);
+    for (const n in NEEDS) H.bars[n] = K.bar_start;
+    out.push(`${now},newgame,${H.games}`, `${now},lives,${f2(H.lives)}`); printBars(now); };
+  const rate = now => H.dead ? 0 : rateFor(K, H.room, H.asleep, now - H.since, H.bars);
   const tick = now => {
     const dt = now - H.last; if (dt < 100) return; H.last = now;
     const dwell = now - H.since;
@@ -757,6 +801,8 @@ function* simBoard() {
         out.push(`${now},revive,1`, `${now},lives,${f2(H.lives)}`); }
       return;
     }
+    stepBars(K, H.room, H.asleep, dwell, H.bars, dt);
+    if (now - H.lastBars >= 1000) printBars(now);
     const r = rate(now); if (!r) return;
     const old = H.lives; H.lives = clamp(H.lives + r * dt / 60000, 0, K.max_lives); lives = H.lives;
     if (Math.floor(H.lives) > Math.floor(old)) out.push(`${now},heart,1`);
@@ -787,7 +833,7 @@ function* simBoard() {
       if (H.room != null) out.push(`${now},dwell_ms,${now - H.since}`);
       H.room = room; H.since = now; H.asleep = false; out.push(`${now},room,${room}`);
     }
-    out.push(`${now},lives,${f2(H.lives)}`); H.lastPrint = now;
+    out.push(`${now},lives,${f2(H.lives)}`); H.lastPrint = now; printBars(now);
   };
   function* flush() { while (out.length) yield [0, out.shift()]; }
   sim.newGame = () => { sim.wantNew = true; };
