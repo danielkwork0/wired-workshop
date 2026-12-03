@@ -61,9 +61,10 @@
 #   button        new game
 #
 # THE SCREEN (SSD1306 OLED, 128x64, I2C)
-#   The hedgehog's face: chewing in the kitchen, yawning in bed, Zzz asleep,
-#   bouncing in the playground, sulking in the bathroom, worried when lives
-#   are low, X eyes at game over. During setup it also says what to do.
+#   The hedgehog, side view like a pixel-art sprite: chewing next to an apple
+#   in the kitchen, sleepy eyes in bed, Zzz asleep, bouncing in the playground,
+#   sulking in the rain in the bathroom, worried when lives are low, X eye at
+#   game over. During setup it also says what to do.
 #   The driver is built into this file (class SSD1306 below): nothing to install.
 #
 # WIRING (as m4-sonar.py, plus)
@@ -539,10 +540,14 @@ class SSD1306(framebuf.FrameBuffer):
 
 
 class Screen:
-    """The hedgehog's face on the OLED, redrawn from wait() every OLED_EVERY_MS."""
+    """The hedgehog on the OLED: side view, facing left, like a pixel-art sprite
+    (quills on the back, a smooth face and snout, little feet). Redrawn from
+    wait() every OLED_EVERY_MS."""
 
-    RX, RY = 28, 20            # face ellipse
-    CY = 34
+    BX, BY = 74, 33            # middle of the body
+    RX, RY, RY_LOW = 32, 21, 11
+    FACE = (-19, 4, 13, 9)     # relative to the body: x, y, rx, ry
+    SNOUT = array("h", (-28, -2, -44, 8, -43, 11, -26, 13))
 
     def __init__(self):
         self.msg = ""
@@ -554,14 +559,26 @@ class Screen:
             self.oled = None
             print("# no screen on GPIO{} / GPIO{}: running without it".format(
                 OLED_SDA_PIN, OLED_SCL_PIN))
-        rx, ry = self.RX, self.RY
+        rx, ry, low = self.RX, self.RY, self.RY_LOW
+
+        def rim(deg, grow=0):
+            a = math.radians(deg)
+            r = ry if math.sin(a) < 0 else low
+            return int((rx + grow) * math.cos(a)), int((r + grow) * math.sin(a))
+
+        # spikes all along the back, from the forehead round to the tail
         self.spikes = []
-        for k in range(15):
-            a = math.radians(165 + 15 * k)
-            self.spikes.append(array("h", (
-                int(rx * math.cos(a - 0.13)), int(ry * math.sin(a - 0.13)),
-                int((rx + 9) * math.cos(a)), int((ry + 8) * math.sin(a)),
-                int(rx * math.cos(a + 0.13)), int(ry * math.sin(a + 0.13)))))
+        for k, deg in enumerate(range(200, 384, 10)):
+            tip = rim(deg + 3, (8, 5, 7)[k % 3])
+            self.spikes.append(array("h", rim(deg - 5) + tip + rim(deg + 5)))
+        # the quills' texture: dark 2x2 blocks in slanted rows, away from the face
+        fx_, fy_, frx, fry = self.FACE
+        self.quills = []
+        for row, y in enumerate(range(-ry + 2, low - 1, 3)):
+            for x in range(-rx + 2 + row * 2 % 5, rx - 2, 5):
+                if ((x / rx) ** 2 + (y / (ry if y < 0 else low)) ** 2 < 0.85
+                        and ((x - fx_) / (frx + 3)) ** 2 + ((y - fy_) / (fry + 3)) ** 2 > 1):
+                    self.quills.append((x, y))
 
     def tick(self, now):
         if self.oled is None or time.ticks_diff(now, self.next) < 0:
@@ -569,82 +586,96 @@ class Screen:
         self.next = time.ticks_add(now, OLED_EVERY_MS)
         o = self.oled
         o.fill(0)
-        self.face(o, now / 1000)
+        self.draw(o, now / 1000)
         if self.msg and fx.mode in ("setup", AWAY):
             o.text(self.msg, max(0, (OLED_W - 8 * len(self.msg)) // 2), OLED_H - 8)
         o.show()
 
-    def face(self, o, t):
+    def draw(self, o, t):
         m = fx.mode
         asleep = m == BEDROOM and fx.asleep
         worried = m in RATES and not asleep and fx.lives < LOW_LIVES
-        rx, ry = self.RX, self.RY
-        cx = OLED_W // 2
-        cy = self.CY
-        if m == PLAYGROUND and not worried:
-            cy -= int(3 * abs(math.sin(t * 6)))
-        for pts in self.spikes:
-            o.poly(cx, cy, pts, 1, True)
-        o.ellipse(cx, cy, rx, ry, 0, True)
-        o.ellipse(cx, cy, rx, ry, 1)
+        bx, by = self.BX, self.BY
+        ground = by + self.RY_LOW + 7
+        for x in range(20, 124, 4):
+            o.hline(x, ground, 2, 1)
         if m == AWAY:
-            o.text("?", cx - 4, cy - 4)
+            o.text("?", bx - 4, by - 4)
             return
-        o.ellipse(cx, cy + 6, 4, 3, 1, True)         # nose
+        if m == PLAYGROUND and not worried:
+            by -= int(4 * abs(math.sin(t * 6)))
+        elif asleep:
+            by += int(t % 3 < 1.5)
 
+        # feet, the spiky back, then the quills' texture
+        for dx in (-26, -14, 8, 20):
+            o.fill_rect(bx + dx, by + self.RY_LOW - 2, 6, ground - by - self.RY_LOW, 1)
+        for pts in self.spikes:
+            o.poly(bx, by, pts, 1, True)
+        o.ellipse(bx, by, self.RX, self.RY, 1, True, 3)
+        o.ellipse(bx, by, self.RX, self.RY_LOW, 1, True, 12)
+        for x, y in self.quills:
+            o.fill_rect(bx + x, by + y, 2, 2, 0)
+            o.pixel(bx + x + 2, by + y - 1, 0)
+
+        # the smooth face and snout, with a dark line where the quills start
+        fx_, fy_, frx, fry = self.FACE
+        fx_ += bx
+        fy_ += by
+        o.ellipse(fx_ + 1, fy_ - 1, frx + 2, fry + 2, 0, True, 1)
+        o.ellipse(fx_, fy_, frx, fry, 1, True)
+        o.poly(bx, by, self.SNOUT, 1, True)
+        nx, ny = bx - 44, by + 9
+        o.fill_rect(nx - 2, ny - 2, 4, 4, 1)          # nose
+        o.pixel(nx - 2, ny - 2, 0)
+
+        ex, ey = fx_ - 3, fy_ - 2
         if m == "gameover":
-            eye = "x"
+            o.line(ex - 3, ey - 3, ex + 3, ey + 3, 0)
+            o.line(ex - 3, ey + 3, ex + 3, ey - 3, 0)
         elif asleep or (t % 4) < 0.2:
-            eye = "shut"
+            o.ellipse(ex, ey, 3, 2, 0, False, 12)
         elif m == BEDROOM:
-            eye = "sleepy"
+            o.fill_rect(ex - 3, ey - 1, 7, 3, 0)
         else:
-            eye = "open"
-        ey = cy - 4
-        for side in (-1, 1):
-            ex = cx + side * 11
-            if eye == "open":
-                o.ellipse(ex, ey, 3, 4, 1, True)
-                o.pixel(ex + 1, ey - 2, 0)
-            elif eye == "shut":
-                o.ellipse(ex, ey, 4, 2, 1, False, 12)
-            elif eye == "sleepy":
-                o.hline(ex - 4, ey, 9, 1)
-                o.ellipse(ex, ey, 3, 2, 1, True, 12)
-            else:
-                o.line(ex - 3, ey - 3, ex + 3, ey + 3, 1)
-                o.line(ex - 3, ey + 3, ex + 3, ey - 3, 1)
-            if worried:
-                o.line(ex + 4 * side, ey - 7, ex - 3 * side, ey - 10, 1)
+            o.fill_rect(ex - 2, ey - 3, 4, 6, 0)
+            o.pixel(ex, ey - 2, 1)                     # shine
+        if worried:
+            o.line(ex - 4, ey - 6, ex + 3, ey - 8, 0)
 
-        my = cy + 12
+        mx, my = bx - 34, by + 12
         if m == "gameover":
-            o.hline(cx - 5, my, 11, 1)
+            o.hline(mx - 3, my, 7, 0)
         elif worried or m == BATHROOM:
-            o.ellipse(cx, my + 3, 5, 3, 1, False, 3)
+            o.ellipse(mx, my + 2, 3, 2, 0, False, 3)
         elif m == PLAYGROUND:
-            o.ellipse(cx, my - 1, 8, 5, 1, True, 12)
+            o.ellipse(mx, my - 1, 4, 3, 0, True, 12)
         elif m == KITCHEN:
             if int(t * 4) % 2:
-                o.ellipse(cx, my, 3, 2, 1, True)
+                o.ellipse(mx, my, 2, 2, 0, True)
             else:
-                o.hline(cx - 3, my, 7, 1)
-        elif asleep:
-            o.ellipse(cx, my, 2, 1, 1)
-        elif m == BEDROOM:
-            o.ellipse(cx, my, 3, 3, 1, True)
+                o.hline(mx - 2, my, 5, 0)
+        elif m == BEDROOM and not asleep:
+            o.ellipse(mx, my, 2, 2, 0, True)
         else:
-            o.ellipse(cx, my - 2, 5, 3, 1, False, 12)
+            o.ellipse(mx, my - 1, 3, 2, 0, False, 12)
 
         if asleep:
             for i in range(int(t * 2) % 3 + 1):
-                o.text("Z" if i == 2 else "z", cx + rx + 4 + i * 6, cy - 14 - i * 8)
+                o.text("Z" if i == 2 else "z", 4 + i * 9, max(0, by - 14 - i * 8))
         elif worried:
-            o.ellipse(cx + 20, cy - 3, 2, 3, 1, True)
-            o.pixel(cx + 20, cy - 7, 1)
+            o.ellipse(bx - 40, by - 8, 2, 3, 1, True)
+            o.pixel(bx - 40, by - 12, 1)
+        elif m == KITCHEN:
+            ax, ay = 10, ground - 5
+            o.ellipse(ax, ay, 4, 4, 1, True)
+            o.vline(ax, ay - 7, 3, 1)
+            o.pixel(ax + 1, ay - 7, 1)
+            if int(t * 4) % 2:
+                o.fill_rect(ax + 3, ay - 2, 2, 3, 0)
         elif m == BATHROOM:
-            for x0, ph in ((14, 0), (112, 0.5)):
-                y = int(((t * 0.8 + ph) % 1) * OLED_H)
+            for x0, ph in ((8, 0), (24, 0.5), (124, 0.25)):
+                y = int(((t * 0.8 + ph) % 1) * ground)
                 o.ellipse(x0, y, 1, 2, 1, True)
                 o.pixel(x0, y - 3, 1)
 
