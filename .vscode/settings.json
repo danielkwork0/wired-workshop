@@ -13,6 +13,6 @@
     "micropico.syncFolder": "",
     "micropico.openOnStart": true,
     // The board has two USB ports: MicroPico must use the native one (COM3).
-    // COM5 is the data port that m4-map.html reads.
+    // COM5 is the data port that the M4 / M5 pages read.
     "micropico.manualComDevice": "COM3"
 }

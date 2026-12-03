@@ -1,0 +1,950 @@
+<!doctype html>
+<!--
+  m5-house.html  -  Final project (Group 7) · M5 hedgehog house  ·  opens in the browser on the LAPTOP
+  =============================================================================
+  WHAT IT DOES
+    The live hedgehog house. The board runs m5-house.py; every line it prints
+    arrives here and is shown as the house seen from above: which room the
+    hedgehog is in, what it does there, how long it has stayed, its lives,
+    plus lives over time, time per room and the board output.
+    The floor plan is our A4 drawing (same measurements as in m5-house.py).
+
+  WHERE THE DATA COMES FROM (any one of these)
+    - the board, through demo-server.py:  python demo-server.py m5   (or Ctrl+Alt+D
+      with m5-house.py open in VS Code). The page is http://127.0.0.1:8765/m5
+    - the board, straight from this file: double-click it (Chrome/Edge), "Connect board",
+      choose the board's SECOND port (CH343 / CP210x)
+    - "Simulate": a simulated board and hedgehog, same output format
+    The floor plan and game rules come from the board's config_ lines,
+    so change them in m5-house.py only.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hedgehog House</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f3efe7; --card: #fffdf9; --ink: #2a2420; --muted: #75695e; --line: #e6dfd3;
+    --paper: #fffaf0; --wall: #8a7b6c; --hall: #efe6d6;
+    --kitchen: #d9822b; --bedroom: #7a5cc8; --playground: #4f9a3c; --bathroom: #3a78c2; --hallway: #a89c8c; --away: #9a9088;
+    --good: #1f9d3a; --bad: #dc3c3d; --heart: #e2374a; --beam: 74, 127, 224;
+    --shadow: 0 1px 2px rgba(40, 24, 16, .06), 0 2px 6px rgba(40, 24, 16, .07);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --bg: #14110e; --card: #1d1915; --ink: #f0e9df; --muted: #a39686; --line: #2e2822;
+      --paper: #26211b; --wall: #8d7f70; --hall: #2f2922;
+      --kitchen: #e3913c; --bedroom: #9a7ee0; --playground: #6cbc56; --bathroom: #5b97e0; --hallway: #8b7f71; --away: #7c736a;
+      --good: #34b350; --bad: #eb6263; --heart: #ef5466; --beam: 92, 143, 240;
+      --shadow: none;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #14110e; --card: #1d1915; --ink: #f0e9df; --muted: #a39686; --line: #2e2822;
+    --paper: #26211b; --wall: #8d7f70; --hall: #2f2922;
+    --kitchen: #e3913c; --bedroom: #9a7ee0; --playground: #6cbc56; --bathroom: #5b97e0; --hallway: #8b7f71; --away: #7c736a;
+    --good: #34b350; --bad: #eb6263; --heart: #ef5466; --beam: 92, 143, 240;
+    --shadow: none;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  button, select { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px;
+         border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--bedroom); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--bedroom); border-color: var(--bedroom); color: #fff; }
+  button.on { border-color: var(--bedroom); color: var(--bedroom); }
+  a { color: var(--bedroom); }
+
+  header { position: sticky; top: 0; z-index: 5; background: var(--card); border-bottom: 1px solid var(--line);
+           display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 10px 16px; }
+  header h1 { font-size: 16px; margin: 0; white-space: nowrap; }
+  header h1 span { color: var(--muted); font-weight: 500; }
+  .grow { flex: 1; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--line); color: var(--muted);
+          white-space: nowrap; max-width: min(420px, 100%); overflow: hidden; text-overflow: ellipsis; }
+  .pill.on { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good); }
+  .pill.sim { background: color-mix(in srgb, var(--kitchen) 20%, transparent); color: var(--kitchen); }
+
+  #steps { list-style: none; margin: 0 auto; padding: 10px 16px 0; display: grid; grid-template-columns: repeat(4, 1fr);
+           gap: 10px; max-width: 1500px; }
+  #steps li { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px;
+              color: var(--muted); font-size: 13px; min-width: 0; }
+  #steps li b { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+                background: var(--line); font-size: 12px; margin-right: 6px; }
+  #steps li.active { border-color: var(--bedroom); color: var(--ink); }
+  #steps li.active b { background: var(--bedroom); color: #fff; }
+  #steps li.done b { background: var(--good); color: #fff; }
+
+  main { max-width: 1500px; margin: 0 auto; padding: 12px 16px 24px; display: grid; gap: 12px;
+         grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px;
+          box-shadow: var(--shadow); min-width: 0; position: relative; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted);
+             margin: 0 0 8px; font-weight: 600; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+  .card h2 em { font-style: normal; text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: auto; }
+  canvas { display: block; width: 100%; }
+  .c-house { grid-column: span 8; } .c-side { grid-column: span 4; display: grid; gap: 12px; align-content: start; }
+  .c-chart { grid-column: span 12; } .c-events { grid-column: span 12; }
+  @media (max-width: 1100px) {
+    .c-house, .c-side, .c-events { grid-column: span 12; }
+    .c-side { grid-template-columns: 1fr 1fr; }
+  }
+  @media (max-width: 680px) {
+    .c-side { grid-template-columns: 1fr; } #steps { grid-template-columns: 1fr 1fr; }
+    header, #steps, main { padding-left: 12px; padding-right: 12px; }
+  }
+
+  #hearts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .heart { width: 38px; height: 34px; position: relative; }
+  .heart svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #livesNum { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  #rate { font-size: 14px; font-weight: 600; margin-left: 8px; }
+  #roomBig { font-size: 30px; font-weight: 800; line-height: 1.1; }
+  #mood { color: var(--muted); margin-top: 2px; }
+  #dwell { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 6px; }
+  .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-top: 6px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--bedroom); transition: width .3s; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th { text-align: right; font-weight: 600; color: var(--muted); font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  td { text-align: right; padding: 5px 6px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  td .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  tr.cur td { font-weight: 700; }
+  .scroll { max-height: 260px; overflow: auto; }
+  #events { list-style: none; margin: 0; padding: 0; }
+  #events li { display: grid; grid-template-columns: 52px 1fr; gap: 8px; padding: 4px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  #events li time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+  #events li.good span { color: var(--good); } #events li.bad span { color: var(--bad); }
+  #events li.note span { color: var(--muted); }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .07em; font-weight: 600; }
+  #log { height: 200px; overflow: auto; margin: 8px 0 0; font: 12px/1.5 ui-monospace, Consolas, monospace;
+         color: var(--muted); white-space: pre; background: var(--bg); border-radius: 8px; padding: 6px 8px; }
+  #help { display: none; border-left: 4px solid var(--bad); grid-column: span 12; }
+  #help.show { display: block; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend span::before { content: ""; width: 12px; height: 10px; border-radius: 2px; background: var(--c); }
+  #toast { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); font-size: 34px; font-weight: 900;
+           pointer-events: none; text-align: center; opacity: 0; transition: opacity .4s; text-shadow: 0 2px 12px rgba(0,0,0,.25); }
+  #toast.show { opacity: 1; }
+
+</style>
+</head>
+<body>
+<header>
+  <h1>M5 · Hedgehog house <span>Group 7</span></h1>
+  <span id="status" class="pill">not connected</span>
+  <span class="grow"></span>
+  <button id="connect" class="primary">Connect board</button>
+  <button id="disconnect" disabled>Disconnect</button>
+  <button id="sim" title="Simulated board + hedgehog (S)">Simulate</button>
+  <select id="speed" title="Simulation speed">
+    <option value="1">1×</option><option value="2">2×</option><option value="5" selected>5×</option><option value="20">20×</option>
+  </select>
+  <button id="newgame" title="Same as the board's button (N)">New game</button>
+  <button id="sound" title="The buzzer's tunes on the laptop too">Sound off</button>
+  <button id="theme" title="Light / dark (T)">Theme</button>
+  <button id="full" title="Full screen (F)">Full screen</button>
+  <a id="tom4" href="/m4">M4 dashboard</a>
+</header>
+
+<ol id="steps">
+  <li data-p="calib"><b>1</b>Calibrate · object at 20 cm</li>
+  <li data-p="clear"><b>2</b>Clear the house</li>
+  <li data-p="baseline"><b>3</b>Baseline · house EMPTY</li>
+  <li data-p="live"><b>4</b>Hedgehog in!</li>
+</ol>
+
+<main>
+  <section id="help" class="card"><h2>Can't connect from here</h2><div id="helptext"></div></section>
+
+  <section class="card c-house">
+    <h2>The house <em id="houseCap"></em></h2>
+    <canvas id="house"></canvas>
+    <div id="toast"></div>
+    <div class="legend">
+      <span style="--c: var(--kitchen)">kitchen · eats · +lives</span>
+      <span style="--c: var(--bedroom)">bedroom · sleeps · +lives</span>
+      <span style="--c: var(--playground)">playground · plays · −lives</span>
+      <span style="--c: var(--bathroom)">bathroom · −lives</span>
+      <span style="--c: var(--hall)">hallway / porch · no change</span>
+    </div>
+  </section>
+
+  <div class="c-side">
+    <section class="card">
+      <h2>Lives <em id="livesCap"></em></h2>
+      <div id="hearts"></div>
+      <div style="margin-top:6px"><span id="livesNum">–</span><span id="rate"></span></div>
+    </section>
+    <section class="card">
+      <h2>Now <em id="since"></em></h2>
+      <div id="roomBig">—</div>
+      <div id="mood">waiting for the board</div>
+      <div id="dwell"></div>
+      <div class="bar"><i id="dwellBar"></i></div>
+      <div id="dwellNote" style="font-size:12px;color:var(--muted);margin-top:4px"></div>
+    </section>
+    <section class="card">
+      <h2>Rooms</h2>
+      <table>
+        <thead><tr><th>room</th><th>visits</th><th>time</th><th>longest</th><th>lives</th></tr></thead>
+        <tbody id="rooms"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <section class="card c-chart">
+    <h2>Lives over time <em>background = the room it was in</em></h2>
+    <canvas id="chart"></canvas>
+  </section>
+
+  <section class="card c-events">
+    <h2>What happened <em id="gamesCap"></em></h2>
+    <div class="scroll"><ul id="events"></ul></div>
+    <details><summary>Board output</summary><pre id="log"></pre></details>
+  </section>
+</main>
+
+<script>
+"use strict";
+// ================================================================ settings
+const BAUD = 115200;                          // must match DATA_BAUD in m5-house.py
+const BRIDGE_VIDS = [0x10C4, 0x1A86, 0x0403];
+const LOG_LINES = 400;
+const DEFAULT_CFG = { max_cm: 45, baseline_sweeps: 2, calib_cm: 20, calib_n: 10, clear_ms: 5000, change_cm: 4,
+  step_deg: 10, paper_w_cm: 29.7, paper_h_cm: 21, sensor_x_cm: 14.85, sensor_y_cm: -1, house_x0_cm: 1.5,
+  house_x1_cm: 28.2, house_y0_cm: 3, house_y1_cm: 20, hall_x0_cm: 12.85, hall_x1_cm: 16.85, mid_y_cm: 11,
+  wall_margin_cm: 1, hog_radius_cm: 2, max_lives: 5, start_lives: 3, low_lives: 1.5,
+  kitchen_rate: 2, bedroom_rate: 0.5, asleep_rate: 4, playground_rate: -3, bathroom_rate: -4,
+  sleep_ms: 8000, dwell_ramp_s: 20, dwell_max_x: 3, revive_ms: 10000 };
+const ROOMS = ["kitchen", "bedroom", "playground", "bathroom"];
+const AREAS = [...ROOMS, "hallway", "porch", "away"];
+const NAME = { kitchen: "Kitchen", bedroom: "Bedroom", playground: "Playground", bathroom: "Bathroom",
+               hallway: "Hallway", porch: "Porch", away: "Away" };
+const ICON = { kitchen: "🍎", bedroom: "🛏️", playground: "🎠", bathroom: "🛁", hallway: "🚪", porch: "🏡", away: "❔" };
+const GAIN = { kitchen: true, bedroom: true, playground: false, bathroom: false };
+
+// ================================================================ helpers
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fin = Number.isFinite;
+const num = v => { const x = parseFloat(v); return fin(x) ? x : NaN; };
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1;
+                      return s.length ? (s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2) : NaN; };
+const fmtS = ms => !fin(ms) ? "–" : (ms < 60000 ? (ms / 1000).toFixed(1) + " s"
+                   : Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0"));
+const fmtClock = ms => { if (!fin(ms)) return "–"; const s = Math.max(0, Math.round(ms / 1000));
+                         return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+let C = {};
+function readColors() {
+  for (const k of ["bg", "card", "ink", "muted", "line", "paper", "wall", "hall", "kitchen", "bedroom", "playground",
+                   "bathroom", "hallway", "away", "good", "bad", "heart", "beam"]) C[k] = css("--" + k);
+}
+function rgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
+}
+function fit(cv, aspect, minH, maxH) {
+  const w = cv.clientWidth || 300, h = Math.round(clamp(w * aspect, minH, maxH)), dpr = window.devicePixelRatio || 1;
+  cv.style.height = h + "px";
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const c = cv.getContext("2d");
+  c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+  return { c, w, h };
+}
+
+// the board's formula (House.rate in m5-house.py)
+function rateFor(cfg, room, asleep, dwellMs) {
+  if (!(room in GAIN)) return 0;
+  const base = room === "bedroom" ? (asleep ? cfg.asleep_rate : cfg.bedroom_rate) : cfg[room + "_rate"];
+  return base * Math.min(1 + dwellMs / 1000 / cfg.dwell_ramp_s, cfg.dwell_max_x);
+}
+
+// ================================================================ state
+let S;
+function resetState() {
+  S = { cfg: { ...DEFAULT_CFG }, lines: [], events: [], configSeen: false, calibN: 0, calibOffset: NaN, offsetT: null,
+        sweeps: 0, baselineDone: false, beam: null, scans: new Map(), changed: new Set(),
+        targetAngle: NaN, targetCm: NaN, hogX: NaN, hogY: NaN, room: null, roomSince: null, asleep: false, dead: false,
+        lives: NaN, livesHist: [], roomHist: [], games: 0, firstT: null, lastT: null, lastArr: 0,
+        stopped: false, note: "", warn: "" };
+  logBox.textContent = ""; logQueue = [];
+}
+const logBox = $("log");
+let logQueue = [], soundQueue = [];
+function event(kind, text, t) { S.events.push({ kind, text, t: t ?? S.lastT }); if (S.events.length > 200) S.events.shift(); }
+function toast(text, colour) { const e = $("toast"); e.textContent = text; e.style.color = colour; e.classList.add("show");
+  clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("show"), 1800); }
+
+function feed(raw) {
+  const line = String(raw).replace(/\r$/, "").trim();
+  if (!line) return;
+  const p = line.split(","), key = p.length === 3 ? p[1] : "";
+  if (key.startsWith("config_") && (S.sweeps || S.calibN)) { resetState(); logQueue.push("# --- new run on the board ---"); }
+  S.lines.push(line); logQueue.push(line);
+  if (line.startsWith("#")) {
+    const text = line.slice(1).trim();
+    S.note = text;
+    if (/WARNING/i.test(text)) { S.warn = text; event("bad", text); }
+    else if (/stopped/i.test(text)) { S.stopped = true; event("note", text); }
+    else if (!/sending data/.test(text)) event("note", text);
+    return;
+  }
+  if (p.length !== 3 || !/^\d+$/.test(p[0])) return;
+  const t = parseInt(p[0]), val = p[2];
+  S.lastT = t; S.lastArr = performance.now(); S.stopped = false;
+  if (S.firstT == null) S.firstT = t;
+
+  if (key.startsWith("config_")) { S.cfg[key.slice(7)] = num(val); S.configSeen = true; return; }
+  if (key === "calib_raw_cm") { S.calibN++; return; }
+  if (key === "calib_offset_cm") { S.calibOffset = num(val); S.offsetT = t; return; }
+  if (key === "sweep") { S.sweeps++; S.changed = new Set(); return; }
+  if (key.startsWith("scan_")) { const a = parseInt(key.slice(5)); S.beam = a; S.scans.set(a, { cm: num(val), w: performance.now() }); return; }
+  if (key.startsWith("baseline_")) { S.baselineDone = true; return; }
+  if (key === "changed") { S.changed.add(parseInt(val)); return; }
+  if (key === "target_angle") { S.targetAngle = num(val); return; }
+  if (key === "target_cm") { S.targetCm = num(val); return; }
+  if (key === "hog_x") { S.hogX = num(val); return; }
+  if (key === "hog_y") { S.hogY = num(val); return; }
+  if (key === "newgame") {
+    S.games = parseInt(val); S.dead = false; S.asleep = false;
+    if (S.games > 1) { event("good", `New game #${S.games}`, t); toast("New game!", C.good); }
+    soundQueue.push("happy"); return;
+  }
+  if (key === "lives") {
+    S.lives = num(val);
+    const last = S.livesHist[S.livesHist.length - 1];
+    if (!last || t - last.t >= 250 || last.v !== S.lives) S.livesHist.push({ t, v: S.lives });
+    if (S.livesHist.length > 5000) S.livesHist.shift();
+    return;
+  }
+  if (key === "room") {
+    S.room = val; S.roomSince = t; S.asleep = false;
+    S.roomHist.push({ t, room: val });
+    event(!(val in GAIN) ? "note" : GAIN[val] ? "good" : "bad",
+          val === "away" ? "The hedgehog left the house" : `${ICON[val]} ${val === "porch" ? "on" : "into"} the ${NAME[val].toLowerCase()}`, t);
+    soundQueue.push("room:" + val); return;
+  }
+  if (key === "dwell_ms") { const prev = S.roomHist[S.roomHist.length - 2]; if (prev) prev.dwell = parseInt(val); return; }
+  if (key === "asleep") { S.asleep = true; event("good", "💤 fell asleep", t); return; }
+  if (key === "heart") {
+    const up = val.startsWith("+") || val === "1";
+    event(up ? "good" : "bad", up ? "❤️ +1 heart" : "💔 −1 heart", t);
+    soundQueue.push(up ? "up" : "down"); heartPop = { up, w: performance.now() }; return;
+  }
+  if (key === "gameover") { S.dead = true; event("bad", "☠️ GAME OVER · nap in the bedroom to revive", t);
+    toast("GAME OVER", C.bad); soundQueue.push("over"); return; }
+  if (key === "revive") { S.dead = false; event("good", "✨ revived after a nap", t); toast("Revived!", C.good); soundQueue.push("happy"); return; }
+}
+
+function boardNow() {
+  if (S.lastT == null) return null;
+  const live = source === "helper" || source === "serial" || source === "sim";
+  const extra = live && !S.stopped ? Math.min(performance.now() - S.lastArr, 15000) * (source === "sim" ? simSpeed() : 1) : 0;
+  return S.lastT + extra;
+}
+function phase() {
+  if (S.stopped && S.lastT != null) return "stopped";
+  if (S.baselineDone) return "live";
+  if (S.sweeps) return "baseline";
+  if (fin(S.calibOffset)) return "clear";
+  if (S.configSeen || S.calibN) return "calib";
+  return "idle";
+}
+
+// ================================================================ floor plan (cm from the paper's bottom-left corner)
+function planRooms() {
+  const k = S.cfg;
+  return {
+    kitchen: [k.house_x0_cm, k.mid_y_cm, k.hall_x0_cm, k.house_y1_cm],
+    bedroom: [k.house_x0_cm, k.house_y0_cm, k.hall_x0_cm, k.mid_y_cm],
+    playground: [k.hall_x1_cm, k.mid_y_cm, k.house_x1_cm, k.house_y1_cm],
+    bathroom: [k.hall_x1_cm, k.house_y0_cm, k.house_x1_cm, k.mid_y_cm],
+    hallway: [k.hall_x0_cm, k.house_y0_cm, k.hall_x1_cm, k.house_y1_cm],
+  };
+}
+function emoji(c, e, x, y, px) { c.font = `${Math.round(px)}px "Segoe UI Emoji", "Apple Color Emoji", sans-serif`; c.fillText(e, x, y); }
+
+// ================================================================ house view
+let hog = { x: NaN, y: NaN, face: 1 }, heartPop = null;
+function drawHouse(nowW) {
+  const k = S.cfg, W = k.paper_w_cm, H = k.paper_h_cm, below = Math.max(1.5, -k.sensor_y_cm + 1);
+  const { c, w, h } = fit($("house"), (H + below + 1) / (W + 2), 260, 760);
+  const sc = Math.min(w / (W + 2), h / (H + below + 1)), ox = (w - W * sc) / 2, oy = 0.5 * sc + H * sc;
+  const X = x => ox + x * sc, Y = y => oy - y * sc;
+  const ph = phase(), t = nowW / 1000;
+
+  // paper
+  c.save(); c.shadowColor = "rgba(0,0,0,.16)"; c.shadowBlur = 14; c.shadowOffsetY = 3;
+  c.fillStyle = C.paper; c.fillRect(X(0), Y(H), W * sc, H * sc); c.restore();
+  c.setLineDash([4, 4]); c.strokeStyle = C.wall; c.lineWidth = 1; c.strokeRect(X(0), Y(H), W * sc, H * sc); c.setLineDash([]);
+
+  // rooms
+  const R = planRooms();
+  for (const [room, [x0, y0, x1, y1]] of Object.entries(R)) {
+    const on = S.room === room, col = room === "hallway" ? C.hall : C[room];
+    c.fillStyle = room === "hallway" ? C.hall : rgba(col, on ? 0.32 + 0.06 * Math.sin(nowW / 300) : 0.16);
+    c.fillRect(X(x0), Y(y1), (x1 - x0) * sc, (y1 - y0) * sc);
+    if (on) { c.strokeStyle = room === "hallway" ? C.hallway : col; c.lineWidth = 4;
+      c.strokeRect(X(x0) + 3, Y(y1) + 3, (x1 - x0) * sc - 6, (y1 - y0) * sc - 6); }
+  }
+  if (S.room === "porch") { c.fillStyle = rgba(C.hallway, 0.2 + 0.05 * Math.sin(nowW / 300));
+    c.fillRect(X(k.house_x0_cm), Y(k.house_y0_cm), (k.house_x1_cm - k.house_x0_cm) * sc, k.house_y0_cm * sc); }
+  // walls (thick, like the drawing) with door gaps
+  c.strokeStyle = C.ink; c.lineWidth = Math.max(3, sc * 0.22); c.lineCap = "square";
+  const line = (x0, y0, x1, y1) => { c.beginPath(); c.moveTo(X(x0), Y(y0)); c.lineTo(X(x1), Y(y1)); c.stroke(); };
+  const door = 1.8, midK = (k.mid_y_cm + k.house_y1_cm) / 2, midB = (k.house_y0_cm + k.mid_y_cm) / 2;
+  line(k.house_x0_cm, k.house_y0_cm, k.house_x0_cm, k.house_y1_cm);
+  line(k.house_x1_cm, k.house_y0_cm, k.house_x1_cm, k.house_y1_cm);
+  line(k.house_x0_cm, k.house_y1_cm, k.house_x1_cm, k.house_y1_cm);
+  line(k.house_x0_cm, k.house_y0_cm, k.hall_x0_cm, k.house_y0_cm);
+  line(k.hall_x1_cm, k.house_y0_cm, k.house_x1_cm, k.house_y0_cm);
+  line(k.house_x0_cm, k.mid_y_cm, k.hall_x0_cm, k.mid_y_cm);
+  line(k.hall_x1_cm, k.mid_y_cm, k.house_x1_cm, k.mid_y_cm);
+  for (const x of [k.hall_x0_cm, k.hall_x1_cm]) {
+    line(x, k.house_y1_cm, x, midK + door / 2); line(x, midK - door / 2, x, midB + door / 2);
+    line(x, midB - door / 2, x, k.house_y0_cm);
+  }
+  // beam
+  const sx = X(k.sensor_x_cm), sy = Y(k.sensor_y_cm);
+  if (S.beam != null && (ph === "live" || ph === "baseline")) {
+    const a = S.beam * Math.PI / 180, g = c.createRadialGradient(sx, sy, 0, sx, sy, 32 * sc);
+    g.addColorStop(0, `rgba(${C.beam},0.28)`); g.addColorStop(1, `rgba(${C.beam},0)`);
+    c.beginPath(); c.moveTo(sx, sy); c.arc(sx, sy, 32 * sc, -a - 0.13, -a + 0.13); c.closePath(); c.fillStyle = g; c.fill();
+  }
+  for (const [a, e] of S.scans) {
+    if (!fin(e.cm)) continue;
+    const age = (performance.now() - e.w) / 8000; if (age > 1) continue;
+    const r = a * Math.PI / 180;
+    c.beginPath(); c.arc(sx + e.cm * sc * Math.cos(r), sy - e.cm * sc * Math.sin(r), S.changed.has(a) ? 4 : 2.5, 0, 7);
+    c.fillStyle = rgba(S.changed.has(a) ? C.bad : C.wall, 0.7 * (1 - age)); c.fill();
+  }
+  // labels
+  c.textAlign = "center"; c.textBaseline = "middle";
+  for (const room of ROOMS) {
+    const [x0, y0, x1, y1] = R[room], cx = X((x0 + x1) / 2), on = S.room === room;
+    c.globalAlpha = on ? 1 : 0.55;
+    emoji(c, ICON[room], cx, Y(y1) + sc * 2.2, sc * 1.8);
+    c.font = `700 ${Math.round(sc * 0.85)}px system-ui, sans-serif`; c.fillStyle = C[room];
+    c.fillText(NAME[room], cx, Y(y0) - sc * 1.6);
+    c.font = `600 ${Math.round(sc * 0.6)}px system-ui, sans-serif`; c.fillStyle = GAIN[room] ? C.good : C.bad;
+    c.fillText(GAIN[room] ? "+ lives" : "− lives", cx, Y(y0) - sc * 0.8);
+    c.globalAlpha = 1;
+  }
+  c.font = `600 ${Math.round(sc * 0.6)}px system-ui, sans-serif`; c.fillStyle = C.muted;
+  c.fillText("Porch", X(k.sensor_x_cm + 5), Y(k.house_y0_cm / 2));
+  // sensor
+  c.fillStyle = C.ink; c.beginPath(); c.roundRect(sx - sc * 1.3, sy - sc * 0.45, sc * 2.6, sc * 0.9, 4); c.fill();
+  c.fillStyle = C.card; for (const d of [-0.6, 0.6]) { c.beginPath(); c.arc(sx + d * sc, sy, sc * 0.32, 0, 7); c.fill(); }
+
+  // the hedgehog
+  if (fin(S.hogX) && S.room !== "away") {
+    if (!fin(hog.x)) { hog.x = S.hogX; hog.y = S.hogY; }
+    const dx = (S.hogX - hog.x) * 0.08;
+    if (Math.abs(dx) > 0.01) hog.face = dx > 0 ? 1 : -1;
+    hog.x += dx; hog.y += (S.hogY - hog.y) * 0.08;
+  }
+  if (ph === "live" && S.room && fin(hog.x)) {
+    const away = S.room === "away";
+    let bob = 0, rot = 0;
+    if (S.dead) rot = Math.PI;
+    else if (S.room === "playground") bob = Math.abs(Math.sin(t * 7)) * 0.9;
+    else if (S.room === "kitchen") rot = Math.sin(t * 10) * 0.08;
+    else if (S.room === "bathroom") rot = Math.sin(t * 3) * 0.15;
+    const hx = X(hog.x), hy = Y(hog.y + bob);
+    c.save(); c.translate(hx, hy); c.rotate(rot); c.scale(-hog.face, 1); c.globalAlpha = away ? 0.3 : 1;
+    emoji(c, "🦔", 0, 0, sc * 2.6); c.restore(); c.globalAlpha = 1;
+    const deco = S.dead ? "💫" : away ? "❓" : S.room === "bedroom" ? (S.asleep ? "💤" : "🥱") :
+      S.room === "kitchen" ? "🍽️" : S.room === "playground" ? "⚽" : S.room === "bathroom" ? "🫧" : "";
+    const dy = S.room === "bedroom" && S.asleep ? -Math.sin(t * 2) * 0.5 : 0;
+    if (deco) emoji(c, deco, hx + sc * 1.6, hy - sc * (1.6 + dy), sc * 1.1);
+    if (heartPop && performance.now() - heartPop.w < 1200) {
+      const f = (performance.now() - heartPop.w) / 1200;
+      c.globalAlpha = 1 - f; emoji(c, heartPop.up ? "❤️" : "💔", hx, hy - sc * (1.8 + f * 2.5), sc * 1.3); c.globalAlpha = 1;
+    }
+  } else if (ph !== "live") {
+    c.font = `600 ${Math.round(sc * 0.9)}px system-ui, sans-serif`; c.fillStyle = C.ink;
+    const msg = { idle: "Waiting for the board…", calib: "Calibrating · object at 20 cm, straight ahead",
+                  clear: "Take the object out", baseline: "Baseline · keep the house EMPTY", stopped: "Board stopped" }[ph];
+    c.fillText(msg, X(W / 2), Y(H / 2));
+  }
+  $("houseCap").textContent = "our A4 floor plan" + (fin(S.hogX) ? ` · hedgehog at x ${S.hogX.toFixed(1)}, y ${S.hogY.toFixed(1)} cm` : "") +
+    (S.beam != null ? ` · beam ${S.beam}°` : "");
+}
+
+// ================================================================ side cards
+const HEART_PATH = "M12 21s-7.5-4.6-10-9.3C.3 8.4 2.2 4 6.2 4c2.3 0 3.8 1.3 4.8 2.8C12 5.3 13.5 4 15.8 4c4 0 5.9 4.4 4.2 7.7C19.5 16.4 12 21 12 21z";
+function updateHearts() {
+  const max = S.cfg.max_lives || 5, box = $("hearts");
+  if (box.children.length !== max) {
+    box.innerHTML = "";
+    for (let i = 0; i < max; i++) box.insertAdjacentHTML("beforeend",
+      `<div class="heart"><svg viewBox="0 0 24 24"><defs><clipPath id="hc${i}"><rect x="0" y="0" width="0" height="24"/></clipPath></defs>` +
+      `<path d="${HEART_PATH}" fill="var(--line)"/><path d="${HEART_PATH}" fill="var(--heart)" clip-path="url(#hc${i})"/></svg></div>`);
+  }
+  const L = fin(S.lives) ? S.lives : 0;
+  for (let i = 0; i < max; i++) box.querySelector(`#hc${i} rect`).setAttribute("width", (clamp(L - i, 0, 1) * 24).toFixed(2));
+  $("livesNum").textContent = fin(S.lives) ? S.lives.toFixed(1) : "–";
+  const now = boardNow(), r = S.dead ? 0 : rateFor(S.cfg, S.room, S.asleep, now != null && S.roomSince != null ? now - S.roomSince : 0);
+  $("rate").textContent = r ? `${r > 0 ? "▲ +" : "▼ "}${r.toFixed(1)} / min` : "";
+  $("rate").style.color = r > 0 ? C.good : C.bad;
+  $("livesCap").textContent = fin(S.lives) && S.lives < S.cfg.low_lives && !S.dead ? "LOW!" : "";
+  $("livesCap").style.color = C.bad;
+}
+function updateNow() {
+  const now = boardNow(), ph = phase(), k = S.cfg;
+  let big = "—", mood = "", col = C.muted, dwell = "", bar = 0, note = "";
+  if (ph !== "live" && ph !== "stopped") { big = ph === "idle" ? "WAITING" : "SETTING UP"; mood = ph === "idle" ? "connect the board or press Simulate" : "follow the steps above"; }
+  else if (!S.room) { big = "Empty house"; mood = "put the hedgehog in the house"; }
+  else {
+    const d = now - S.roomSince;
+    big = `${ICON[S.room]} ${NAME[S.room]}`; col = C[S.room];
+    dwell = fmtS(d);
+    if (S.dead) mood = `out of lives · ${S.room === "bedroom" ? "napping to revive" : "carry it to the bedroom"}`;
+    else mood = { kitchen: "munching… gaining lives", playground: "playing! losing lives", bathroom: "splish splash… losing lives",
+                  hallway: "walking around…", porch: "hanging out on the porch", away: "where's the hedgehog?",
+                  bedroom: S.asleep ? "fast asleep · lives refill fast" : "getting cozy…" }[S.room];
+    if (S.dead && S.room === "bedroom") { bar = d / k.revive_ms; note = `revives in ${fmtS(Math.max(0, k.revive_ms - d))}`; }
+    else if (S.room === "bedroom" && !S.asleep) { bar = d / k.sleep_ms; note = `falls asleep in ${fmtS(Math.max(0, k.sleep_ms - d))}`; }
+    else if (S.room in GAIN && !S.dead) {
+      const x = Math.min(1 + d / 1000 / k.dwell_ramp_s, k.dwell_max_x);
+      bar = (x - 1) / (k.dwell_max_x - 1); note = `stay effect ×${x.toFixed(1)} (max ×${k.dwell_max_x} after ${fmtS((k.dwell_max_x - 1) * k.dwell_ramp_s * 1000)})`;
+    }
+  }
+  $("roomBig").textContent = big; $("roomBig").style.color = col;
+  $("mood").textContent = mood; $("dwell").textContent = dwell ? "here for " + dwell : "";
+  $("dwellBar").style.width = (clamp(bar, 0, 1) * 100).toFixed(1) + "%";
+  $("dwellBar").style.background = S.room && C[S.room] ? C[S.room] : C.bedroom;
+  $("dwellNote").textContent = note;
+  $("since").textContent = now != null && S.firstT != null ? "run " + fmtClock(now - S.firstT) : "";
+  $("gamesCap").textContent = S.games ? `game #${S.games}` : "";
+  $("newgame").disabled = ph !== "live";
+}
+function roomStats() {
+  const now = boardNow(), out = {};
+  for (const r of AREAS) out[r] = { visits: 0, time: 0, longest: 0, lives: 0 };
+  S.roomHist.forEach((v, i) => {
+    const end = i + 1 < S.roomHist.length ? S.roomHist[i + 1].t : now, d = Math.max(0, end - v.t), o = out[v.room];
+    if (!o) return;
+    o.visits++; o.time += d; o.longest = Math.max(o.longest, d);
+  });
+  // lives won / lost per room, from the lives history
+  let ri = 0;
+  for (let i = 1; i < S.livesHist.length; i++) {
+    const a = S.livesHist[i - 1], b = S.livesHist[i];
+    while (ri + 1 < S.roomHist.length && S.roomHist[ri + 1].t <= a.t) ri++;
+    const r = S.roomHist[ri]; if (r && out[r.room] && r.t <= a.t) out[r.room].lives += b.v - a.v;
+  }
+  return out;
+}
+function updateRooms() {
+  const st = roomStats();
+  $("rooms").innerHTML = AREAS.map(r => {
+    const o = st[r], l = o.lives;
+    return `<tr class="${S.room === r ? "cur" : ""}"><td><span class="sw" style="background:var(--${r in GAIN ? r : r === "away" ? "away" : "hallway"})"></span>${NAME[r]}</td>` +
+      `<td>${o.visits}</td><td>${o.time ? fmtS(o.time) : "–"}</td><td>${o.longest ? fmtS(o.longest) : "–"}</td>` +
+      `<td style="color:${l > 0.05 ? C.good : l < -0.05 ? C.bad : C.muted}">${Math.abs(l) > 0.05 ? (l > 0 ? "+" : "") + l.toFixed(1) : "–"}</td></tr>`;
+  }).join("");
+}
+function updateSteps() {
+  const ph = phase(), order = ["calib", "clear", "baseline", "live"];
+  const at = ph === "stopped" ? (S.baselineDone ? 3 : S.sweeps ? 2 : fin(S.calibOffset) ? 1 : 0) : order.indexOf(ph);
+  for (const li of document.querySelectorAll("#steps li")) {
+    const i = order.indexOf(li.dataset.p);
+    li.classList.toggle("done", i < at); li.classList.toggle("active", i === at && ph !== "stopped");
+  }
+}
+function updateEvents() {
+  const t0 = S.firstT;
+  $("events").innerHTML = S.events.slice(-80).reverse().map(e =>
+    `<li class="${e.kind}"><time>${t0 != null && e.t != null ? fmtClock(e.t - t0) : ""}</time><span>${e.text.replace(/</g, "&lt;")}</span></li>`).join("");
+}
+function flushLog() {
+  if (!logQueue.length) return;
+  const atEnd = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 8;
+  const parts = (logBox.textContent ? logBox.textContent.split("\n") : []).concat(logQueue);
+  logQueue = [];
+  logBox.textContent = parts.slice(-LOG_LINES).join("\n");
+  if (atEnd) logBox.scrollTop = logBox.scrollHeight;
+}
+
+// ================================================================ lives chart
+function drawChart() {
+  const { c, w, h } = fit($("chart"), 0.16, 150, 220);
+  const L = 34, R = 10, T = 8, B = 22, now = boardNow(), max = S.cfg.max_lives || 5;
+  const t0 = S.roomHist.length ? S.roomHist[0].t : S.livesHist.length ? S.livesHist[0].t : null;
+  c.font = "11px system-ui, sans-serif"; c.fillStyle = C.muted; c.textAlign = "right"; c.textBaseline = "middle";
+  for (let v = 0; v <= max; v++) {
+    const y = T + (h - T - B) * (1 - v / max);
+    c.fillText(v, L - 8, y); c.strokeStyle = C.line; c.lineWidth = 1; c.beginPath(); c.moveTo(L, y); c.lineTo(w - R, y); c.stroke();
+  }
+  if (t0 == null || now == null) { c.textAlign = "center"; c.fillText("no game yet", (L + w) / 2, h / 2); return; }
+  const span = Math.max(60000, now - t0), X = t => L + (w - L - R) * (t - t0) / span, Y = v => T + (h - T - B) * (1 - v / max);
+  S.roomHist.forEach((v, i) => {
+    const end = i + 1 < S.roomHist.length ? S.roomHist[i + 1].t : now;
+    c.fillStyle = rgba(C[v.room] || (v.room === "away" ? C.away : C.hallway), 0.2); c.fillRect(X(v.t), T, X(end) - X(v.t), h - T - B);
+  });
+  c.strokeStyle = C.heart; c.lineWidth = 2.5; c.lineJoin = "round"; c.beginPath();
+  S.livesHist.forEach((p, i) => { if (p.t < t0) return; i ? c.lineTo(X(p.t), Y(p.v)) : c.moveTo(X(p.t), Y(p.v)); });
+  if (S.livesHist.length) c.lineTo(X(now), Y(S.livesHist[S.livesHist.length - 1].v));
+  c.stroke();
+  c.textAlign = "center"; c.textBaseline = "top"; c.fillStyle = C.muted;
+  const step = [10, 30, 60, 120, 300, 600].find(s => span / 1000 / s < 10) || 1200;
+  for (let s = 0; s * 1000 <= span; s += step) c.fillText(fmtClock(s * 1000), X(t0 + s * 1000), h - B + 5);
+}
+
+// ================================================================ sound (same tunes as the buzzer)
+const TUNES = {
+  "room:kitchen": [[523, 80], [659, 80], [784, 140]], "room:bedroom": [[392, 160], [330, 160], [262, 300]],
+  "room:playground": [[880, 60], [0, 30], [880, 60], [1175, 140]], "room:bathroom": [[1200, 60], [900, 60], [600, 60], [400, 160]],
+  "room:away": [[300, 120], [0, 60], [300, 120]], "room:hallway": [[660, 40]], "room:porch": [[440, 60], [550, 60]], up: [[988, 60], [1319, 90]], down: [[300, 80], [200, 140]],
+  over: [[523, 220], [494, 220], [466, 220], [440, 600]], happy: [[523, 100], [659, 100], [784, 100], [1047, 260]] };
+let audio = null, soundOn = false;
+function playTune(notes) {
+  let t = audio.currentTime + 0.02;
+  for (const [hz, ms] of notes) {
+    if (hz) { const o = audio.createOscillator(), g = audio.createGain(); o.type = "square"; o.frequency.value = hz;
+      g.gain.setValueAtTime(0.05, t); g.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
+      o.connect(g).connect(audio.destination); o.start(t); o.stop(t + ms / 1000 + 0.02); }
+    t += ms / 1000;
+  }
+}
+function playSounds() {
+  const q = soundQueue; soundQueue = [];
+  if (!soundOn || !audio || q.length > 4) return;
+  for (const k of q) if (TUNES[k]) playTune(TUNES[k]);
+}
+$("sound").onclick = () => {
+  soundOn = !soundOn;
+  if (soundOn && !audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+  if (audio && audio.state === "suspended") audio.resume();
+  $("sound").textContent = soundOn ? "Sound on" : "Sound off"; $("sound").classList.toggle("on", soundOn);
+};
+
+// ================================================================ frame loop
+let dirty = true, slowT = 0;
+function take(list) { for (const l of list) feed(l); dirty = true; }
+function frame(nowW) {
+  if (sim) simStep();
+  drawHouse(nowW);
+  if (dirty || nowW - slowT > 300) {
+    slowT = nowW;
+    flushLog(); updateSteps(); updateHearts(); updateNow(); updateRooms(); updateEvents(); drawChart();
+    dirty = false;
+  }
+  playSounds();
+  requestAnimationFrame(frame);
+}
+
+// ================================================================ sources
+let source = "none";              // none | helper | serial | sim
+function setStatus(text, cls) { const s = $("status"); s.textContent = text; s.title = text; s.className = "pill" + (cls ? " " + cls : ""); }
+const simSpeed = () => parseFloat($("speed").value) || 5;
+
+const VIA_HELPER = location.protocol.startsWith("http");
+let helperSession = null, helperSince = 0;
+async function pollHelper() {
+  try {
+    const r = await fetch(`/lines?since=${helperSince}`, { cache: "no-store" }), j = await r.json();
+    if (j.session !== helperSession) { helperSession = j.session; helperSince = 0; if (source === "helper") { resetState(); dirty = true; } }
+    else { if (source === "helper" && j.lines.length) take(j.lines); helperSince = j.next; }
+    if (source === "helper") setStatus(j.status + (j.csv ? " · saving " + j.csv : ""), j.connected ? "on" : "");
+  } catch (e) {
+    if (source === "helper") setStatus("helper stopped – run python demo-server.py m5 (or Ctrl+Alt+D) again", "");
+  }
+  setTimeout(pollHelper, 300);
+}
+function backToHelper() {
+  if (!VIA_HELPER) { source = "none"; setStatus("not connected"); return; }
+  source = "helper"; resetState(); helperSince = 0; dirty = true;
+}
+
+let port = null, reader = null, userDisconnected = false, retries = 0;
+async function autoConnect() {
+  if (port || sim || userDisconnected || !("serial" in navigator)) return;
+  const p = (await navigator.serial.getPorts()).find(p => BRIDGE_VIDS.includes(p.getInfo().usbVendorId));
+  if (p) await openPort(p, true);
+}
+async function connect() {
+  stopSim(); userDisconnected = false;
+  let chosen;
+  try { chosen = await navigator.serial.requestPort({ filters: BRIDGE_VIDS.map(v => ({ usbVendorId: v })) }); }
+  catch (e) {
+    $("help").classList.add("show");
+    $("helptext").innerHTML = "No port was chosen. Pick the board's <b>second</b> port (CH343 / CP210x / USB to UART), " +
+      "not MicroPico's. Or run <code>python demo-server.py m5</code> in <code>finalProject/code</code>.";
+    return;
+  }
+  $("help").classList.remove("show");
+  await openPort(chosen, false);
+}
+async function openPort(p, auto) {
+  try { await p.open({ baudRate: BAUD }); }
+  catch (e) {
+    const msg = "Can't open the board's data port: " + e.message + ". Another tab or demo-server.py probably has it.";
+    if (auto && retries++ < 6) { setTimeout(autoConnect, 500); return; }
+    if (!auto) alert(msg);
+    return;
+  }
+  retries = 0; port = p; source = "serial";
+  resetState(); setConnected(true); dirty = true;
+  await send("?");
+  readLoop();
+}
+async function send(text) {
+  if (port && port.writable) { try { const w = port.writable.getWriter(); await w.write(new TextEncoder().encode(text + "\n")); w.releaseLock(); } catch (e) {} }
+  else if (source === "helper") { try { await fetch("/send?c=" + encodeURIComponent(text), { cache: "no-store" }); } catch (e) {} }
+}
+async function readLoop() {
+  const dec = new TextDecoder(); let buf = "";
+  try {
+    reader = port.readable.getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split("\n"); buf = parts.pop();
+      if (parts.length) take(parts);
+    }
+  } catch (e) { logQueue.push("# connection lost: " + e.message); dirty = true; }
+  finally {
+    try { reader.releaseLock(); } catch (e) {}
+    try { await port.close(); } catch (e) {}
+    port = null; reader = null; if (source === "serial") source = "none"; setConnected(false); dirty = true;
+  }
+}
+async function disconnect() { if (reader) { try { await reader.cancel(); } catch (e) {} } }
+function setConnected(on) {
+  if (on) setStatus("connected to the board", "on"); else if (source === "none") setStatus("not connected");
+  $("connect").disabled = on; $("disconnect").disabled = !on;
+}
+
+// ---- simulated board + hedgehog: same lines, same rules as m5-house.py
+let sim = null;
+function gauss() { let u = 0, v = 0; while (!u) u = Math.random(); while (!v) v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+function* simBoard() {
+  const K = { ...DEFAULT_CFG }, W = { half: 22, depth: 30 };
+  let t = 100000 + Math.floor(Math.random() * 5000);
+  const L = s => `${t},${s}`, f1 = x => fin(x) ? x.toFixed(1) : "nan", f2 = x => x.toFixed(2);
+  yield [0, "# sending data on the second USB-C port (simulated board)"];
+  for (const k of Object.keys(DEFAULT_CFG)) { t += 2; yield [2, L(`config_${k},${K[k]}`)]; }
+  yield [2, "timestamp_ms,sensor,value"];
+  t += 1500; yield [1500, `# calibrating: keep the object at ${K.calib_cm} cm, straight ahead`];
+  for (let i = 0; i < K.calib_n; i++) { t += 65; yield [65, L("calib_raw_cm," + (20.3 + gauss() * 0.15).toFixed(1))]; }
+  yield [0, L("calib_offset_cm,0.30")]; yield [0, L("calib_spread_cm,0.40")];
+  yield [0, `# calibration done: take the object OUT, keep the house EMPTY for the first ${K.baseline_sweeps} sweeps (baseline)`];
+  t += K.clear_ms; yield [K.clear_ms, null];
+
+  const wall = a => { const ux = Math.cos(a * Math.PI / 180), uy = Math.sin(a * Math.PI / 180); let d = 1e9;
+    if (ux > 1e-6) d = Math.min(d, W.half / ux); if (ux < -1e-6) d = Math.min(d, -W.half / ux); if (uy > 1e-6) d = Math.min(d, W.depth / uy); return d; };
+  // the simulated hedgehog lives in paper coordinates; the sonar sees it from the sensor
+  const plan = { kitchen: [K.house_x0_cm, K.mid_y_cm, K.hall_x0_cm, K.house_y1_cm],
+    bedroom: [K.house_x0_cm, K.house_y0_cm, K.hall_x0_cm, K.mid_y_cm],
+    playground: [K.hall_x1_cm, K.mid_y_cm, K.house_x1_cm, K.house_y1_cm],
+    bathroom: [K.hall_x1_cm, K.house_y0_cm, K.house_x1_cm, K.mid_y_cm] };
+  const hg = { on: false, x: 0, y: 0, path: [], wait: 0, last: t };
+  const spot = room => { const [x0, y0, x1, y1] = plan[room], m = 2.5;
+    return [x0 + m + Math.random() * (x1 - x0 - 2 * m), y0 + m + Math.random() * (y1 - y0 - 2 * m)]; };
+  const hallX = (K.hall_x0_cm + K.hall_x1_cm) / 2;
+  const doorOf = room => { const [, y0, , y1] = plan[room]; return [hallX, (y0 + y1) / 2]; };
+  let lives = K.start_lives;
+  const choose = () => { const w = lives < 2 ? [4, 4, 1, 1] : lives > 4 ? [1, 1, 4, 3] : [2, 2, 3, 2];
+    let x = Math.random() * w.reduce((a, b) => a + b); for (let i = 0; i < 4; i++) if ((x -= w[i]) < 0) return ROOMS[i]; return ROOMS[0]; };
+  let cur = "kitchen";
+  const goTo = room => {     // out through its door, along the hallway, in through the other door
+    hg.path = room === cur ? [spot(room)] : [doorOf(cur), doorOf(room), spot(room)];
+    cur = room; hg.wait = (room === "bedroom" ? 12 : 6) + Math.random() * 18; };
+  const advance = now => { const dt = (now - hg.last) / 1000; hg.last = now; if (!hg.on) return;
+    if (!hg.path.length) { if ((hg.wait -= dt) <= 0) goTo(choose()); return; }
+    const [wx, wy] = hg.path[0], dx = wx - hg.x, dy = wy - hg.y, d = Math.hypot(dx, dy), stp = 3 * dt;
+    if (d > stp) { hg.x += dx / d * stp; hg.y += dy / d * stp; return; }
+    hg.x = wx; hg.y = wy; hg.path.shift(); };
+  const measure = a => {
+    if (Math.random() < 0.03) return NaN;
+    let d = wall(a);
+    if (hg.on) { const rx = hg.x - K.sensor_x_cm, ry = hg.y - K.sensor_y_cm;
+      const phi = Math.atan2(ry, rx) * 180 / Math.PI, dist = Math.hypot(rx, ry) - K.hog_radius_cm, off = Math.abs(a - phi);
+      if (off <= 12 && dist < d) d = dist + off / 12 * 1.0; }
+    d += gauss() * 0.25;
+    return d > K.max_cm || d < 2 ? NaN : d;
+  };
+
+  // House from m5-house.py
+  const H = { games: 0, lives, dead: false, asleep: false, room: null, since: t, last: t, lastPrint: t, lost: 0 };
+  const out = [];
+  const newGame = now => { H.games++; H.lives = K.start_lives; H.dead = false; H.asleep = false; H.room = null; H.since = now; H.last = now; H.lost = 0;
+    out.push(`${now},newgame,${H.games}`, `${now},lives,${f2(H.lives)}`); };
+  const rate = now => H.dead || !(H.room in GAIN) ? 0 : rateFor(K, H.room, H.asleep, now - H.since);
+  const tick = now => {
+    const dt = now - H.last; if (dt < 100) return; H.last = now;
+    const dwell = now - H.since;
+    if (H.room === "bedroom" && !H.asleep && dwell >= K.sleep_ms) { H.asleep = true; out.push(`${now},asleep,1`); }
+    if (H.dead) {
+      if (H.room === "bedroom" && dwell >= K.revive_ms) { H.dead = false; H.lives = K.start_lives; H.since = now;
+        out.push(`${now},revive,1`, `${now},lives,${f2(H.lives)}`); }
+      return;
+    }
+    const r = rate(now); if (!r) return;
+    const old = H.lives; H.lives = clamp(H.lives + r * dt / 60000, 0, K.max_lives); lives = H.lives;
+    if (Math.floor(H.lives) > Math.floor(old)) out.push(`${now},heart,1`);
+    else if (Math.ceil(H.lives) < Math.ceil(old)) out.push(`${now},heart,-1`);
+    if (H.lives <= 0) { H.dead = true; out.push(`${now},lives,0.00`, `${now},gameover,1`); return; }
+    if (now - H.lastPrint >= 1000) { H.lastPrint = now; out.push(`${now},lives,${f2(H.lives)}`); }
+  };
+  const area = (x, y) => {   // area() in m5-house.py
+    if (x < K.house_x0_cm - 3 || x > K.house_x1_cm + 3 || y > K.house_y1_cm + 3) return "away";
+    if (y < K.house_y0_cm) return "porch";
+    if (x < K.hall_x0_cm) return y >= K.mid_y_cm ? "kitchen" : "bedroom";
+    if (x > K.hall_x1_cm) return y >= K.mid_y_cm ? "playground" : "bathroom";
+    return "hallway";
+  };
+  const classify = (x, y) => {
+    if (!fin(x)) { H.lost++; return H.lost < 2 ? H.room : "away"; }
+    H.lost = 0;
+    const m = K.wall_margin_cm;
+    for (const [dx, dy] of [[0, 0], [m, 0], [-m, 0], [0, m], [0, -m]]) if (H.room != null && area(x + dx, y + dy) === H.room) return H.room;
+    return area(x, y);
+  };
+  const update = (now, cm, angle) => {
+    tick(now);
+    let x = NaN, y = NaN;
+    if (fin(cm) && fin(angle)) { const a = angle * Math.PI / 180, r = cm + K.hog_radius_cm;
+      x = K.sensor_x_cm + r * Math.cos(a); y = K.sensor_y_cm + r * Math.sin(a);
+      out.push(`${now},hog_x,${x.toFixed(1)}`, `${now},hog_y,${y.toFixed(1)}`); }
+    const room = classify(x, y);
+    if (room !== H.room) {
+      if (H.room != null) out.push(`${now},dwell_ms,${now - H.since}`);
+      H.room = room; H.since = now; H.asleep = false; out.push(`${now},room,${room}`);
+    }
+    out.push(`${now},lives,${f2(H.lives)}`); H.lastPrint = now;
+  };
+  function* flush() { while (out.length) yield [0, out.shift()]; }
+  sim.newGame = () => { sim.wantNew = true; };
+
+  const all = []; for (let a = 0; a <= 180; a += K.step_deg) all.push(a);
+  const hist = new Map(all.map(a => [a, []]));
+  let base = null, sweep = 0, tang = NaN, at = 0;
+  for (;;) {
+    let order;
+    if (!base || !fin(tang)) order = sweep % 2 === 0 ? all : [...all].reverse();
+    else { const tg = Math.round(tang / K.step_deg) * K.step_deg, lo = Math.max(0, tg - 30), hi = Math.min(180, tg + 30), win = all.filter(a => a >= lo && a <= hi);
+           order = Math.abs(at - lo) <= Math.abs(at - hi) ? win : [...win].reverse(); }
+    t += 2; yield [2, L("sweep," + sweep)];
+    let tcm = NaN; tang = NaN; const hits = [];
+    for (const a of order) {
+      const dt = 150 + 2 * 60 + 8 + (Math.abs(a - at) > K.step_deg ? Math.abs(a - at) / K.step_deg * 40 : 0);
+      at = a;
+      for (let s = 0; s < dt; s += 100) { const d = Math.min(100, dt - s); t += d; advance(t); if (base) tick(t);
+        if (sim.wantNew && base) { sim.wantNew = false; newGame(t); }
+        yield [d, null]; yield* flush(); }
+      const cm = measure(a);
+      yield [0, L(`scan_${a},${f1(cm)}`)];
+      if (!base) { hist.get(a).push(cm); continue; }
+      const b = base.get(a);
+      if (fin(cm) && (!fin(b) || b - cm > K.change_cm)) { yield [0, L("changed," + a)]; hits.push([cm, a]); if (!fin(tcm) || cm < tcm) { tcm = Math.round(cm * 10) / 10; tang = a; } }
+    }
+    const same = hits.filter(([c]) => c - tcm <= 1.5).map(([, a]) => a);   // as m5-house.py
+    if (same.length) tang = same.reduce((x, y) => x + y, 0) / same.length;
+    sweep++; t += 2;
+    if (!base) {
+      if (sweep === K.baseline_sweeps) {
+        base = new Map();
+        for (const a of all) { const g = hist.get(a).filter(fin); base.set(a, g.length ? median(g) : NaN); yield [0, L(`baseline_${a},${f1(base.get(a))}`)]; }
+        H.last = t; newGame(t); yield* flush();
+        yield [0, "# baseline done, put the hedgehog in the house"];
+        hg.on = true; [hg.x, hg.y] = spot("kitchen"); hg.path = []; hg.wait = 8; hg.last = t;
+      }
+      continue;
+    }
+    yield [0, L("target_angle," + (fin(tang) ? tang.toFixed(0) : "nan"))];
+    yield [0, L("target_cm," + f1(tcm))];
+    update(t, tcm, tang); yield* flush();
+  }
+}
+function startSim() {
+  if (port) { userDisconnected = true; disconnect(); }
+  source = "sim"; resetState(); dirty = true;
+  sim = { wantNew: false };
+  sim.gen = simBoard(); sim.item = sim.gen.next().value; sim.due = performance.now();
+  $("sim").textContent = "Stop simulation"; $("sim").classList.add("on");
+  setStatus(`simulated board · ${simSpeed()}× speed`, "sim");
+}
+function simStep() {
+  const out = []; let guard = 0;
+  while (sim && performance.now() >= sim.due && guard++ < 600) {
+    if (sim.item[1] != null) out.push(sim.item[1]);
+    const nx = sim.gen.next().value; sim.due += nx[0] / simSpeed(); sim.item = nx;
+  }
+  if (out.length) take(out);
+}
+function stopSim() { if (!sim) return; sim = null; $("sim").textContent = "Simulate"; $("sim").classList.remove("on"); }
+
+// ================================================================ controls
+$("connect").onclick = connect;
+$("disconnect").onclick = () => { userDisconnected = true; disconnect(); };
+$("sim").onclick = () => { if (sim) { stopSim(); backToHelper(); } else startSim(); };
+$("speed").onchange = () => { if (sim) setStatus(`simulated board · ${simSpeed()}× speed`, "sim"); };
+$("newgame").onclick = () => { if (sim) sim.newGame(); else send("n"); };
+function applyTheme(t) {
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  readColors(); dirty = true;
+}
+$("theme").onclick = () => {
+  const next = css("color-scheme") === "dark" ? "light" : "dark";
+  try { localStorage.setItem("house-theme", next); } catch (e) {}
+  applyTheme(next);
+};
+$("full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {});
+document.addEventListener("keydown", e => {
+  if (e.target.matches("input, select, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "f") $("full").click(); else if (k === "t") $("theme").click(); else if (k === "s") $("sim").click();
+  else if (k === "n" && !$("newgame").disabled) $("newgame").click();
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readColors(); dirty = true; });
+window.addEventListener("resize", () => { dirty = true; });
+
+// ================================================================ start
+let savedTheme = null;
+try { savedTheme = localStorage.getItem("house-theme"); } catch (e) {}
+resetState();
+applyTheme(savedTheme);
+if (VIA_HELPER) {
+  source = "helper";
+  for (const id of ["connect", "disconnect"]) $(id).style.display = "none";
+  setStatus("connecting to demo-server.py …");
+  pollHelper();
+} else {
+  $("tom4").href = "m4-dashboard.html";
+  if (!("serial" in navigator)) {
+    $("connect").disabled = true;
+    $("help").classList.add("show");
+    $("helptext").innerHTML = "This browser can't open serial ports. Use <b>Chrome</b> or <b>Edge</b>, or run " +
+      "<code>python demo-server.py m5</code>. The simulation and the paper template still work here.";
+  } else {
+    navigator.serial.addEventListener("disconnect", e => { if (e.target === port) disconnect(); });
+    navigator.serial.addEventListener("connect", () => autoConnect());
+    setTimeout(autoConnect, 300);
+  }
+}
+const qs = new URLSearchParams(location.search);
+if (qs.has("sim")) {
+  const sp = qs.get("sim");
+  if (sp && [...$("speed").options].some(o => o.value === sp)) $("speed").value = sp;
+  startSim();
+}
+requestAnimationFrame(frame);
+window.house = { take, feed: l => take([l]), state: () => S, startSim, stopSim };
+</script>
+</body>
+</html>

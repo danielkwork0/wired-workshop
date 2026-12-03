@@ -1,10 +1,10 @@
 <!doctype html>
 <!--
-  m5-dashboard.html  -  Final project (Group 7) · M5 dashboard  ·  opens in the browser on the LAPTOP
+  m4-dashboard.html  -  Final project (Group 7) · M4 dashboard  ·  opens in the browser on the LAPTOP
   =============================================================================
   WHAT IT DOES
-    The full live dashboard of the sonar experiment. The board runs m4-sonar.py
-    (same board script as M4); every line it prints arrives here and is shown as:
+    The full live dashboard of the sonar experiment. The board runs m4-sonar.py;
+    every line it prints arrives here and is shown as:
       - run phases: calibrate -> clear the arena -> baseline sweeps -> live
       - the radar: animated beam, phosphor trail of the last sweeps, empty-arena
         baseline, changed angles, the target blip and its track, NEAR/FAR zones
@@ -17,8 +17,8 @@
       - visits table, event feed and the raw board output
 
   WHERE THE DATA COMES FROM (any one of these)
-    - the board, through demo-server.py:  python demo-server.py m5   (or Ctrl+Alt+D
-      with m4-sonar.py open in VS Code). The page is http://127.0.0.1:8765/m5
+    - the board, through demo-server.py:  python demo-server.py m4   (or Ctrl+Alt+S
+      with m4-sonar.py open in VS Code). The page is http://127.0.0.1:8765/m4
     - the board, straight from this file: double-click it (Chrome/Edge), "Connect board",
       choose the board's SECOND port (CH343 / CP210x)
     - a saved run: "Open run" with a scan-....csv (replays at the chosen speed)
@@ -186,7 +186,7 @@
 </head>
 <body>
 <header>
-  <h1>M5 · Sonar dashboard <span>Group 7</span></h1>
+  <h1>M4 · Sonar dashboard <span>Group 7</span></h1>
   <span id="status" class="pill">not connected</span>
   <span class="grow"></span>
   <button id="connect" class="primary">Connect board</button>
@@ -202,7 +202,7 @@
   <button id="sound" title="Sonar pings and crossing tones">Sound off</button>
   <button id="theme" title="Light / dark (T)">Theme</button>
   <button id="full" title="Full screen (F)">Full screen</button>
-  <a id="tom4" href="/m4">M4 map</a>
+  <a id="tom4" href="/m5">M5 hedgehog house</a>
 </header>
 
 <ol id="steps">
@@ -1119,7 +1119,7 @@ async function pollHelper() {
     if (source === "helper") setStatus(j.status, j.connected ? "on" : "");
   } catch (e) {
     helperOk = false;
-    if (source === "helper") setStatus("helper stopped – run python demo-server.py m5 (or Ctrl+Alt+D) again", "");
+    if (source === "helper") setStatus("helper stopped – run python demo-server.py m4 (or Ctrl+Alt+S) again", "");
   }
   setTimeout(pollHelper, 300);
 }
@@ -1134,7 +1134,7 @@ function announceNewTab() { try { localStorage.setItem("sonar-takeover", String(
 window.addEventListener("storage", e => {
   if (e.key !== "sonar-takeover" || VIA_HELPER) return;
   userDisconnected = true; disconnect();
-  S.note = "The board moved to a newer tab (M4 or M5) - you can close this one."; dirty = true;
+  S.note = "The board moved to a newer tab - you can close this one."; dirty = true;
 });
 async function autoConnect() {
   if (port || replay || sim || userDisconnected || !("serial" in navigator)) return;
@@ -1149,7 +1149,7 @@ async function connect() {
   catch (e) {
     $("help").classList.add("show");
     $("helptext").innerHTML = "No port was chosen. Pick the board's <b>second</b> port (CH343 / CP210x / USB to UART), " +
-      "not MicroPico's. Or run <code>python demo-server.py m5</code> in <code>finalProject/code</code>.";
+      "not MicroPico's. Or run <code>python demo-server.py m4</code> in <code>finalProject/code</code>.";
     return;
   }
   $("help").classList.remove("show");
@@ -1374,19 +1374,19 @@ if (VIA_HELPER) {
   setStatus("connecting to demo-server.py …");
   pollHelper();
 } else {
-  $("tom4").href = "m4-map.html";
+  $("tom4").href = "m5-house.html";
   if (!("serial" in navigator)) {
     $("connect").disabled = true;
     $("help").classList.add("show");
     $("helptext").innerHTML = "This browser can't open serial ports. Use <b>Chrome</b> or <b>Edge</b>, or run " +
-      "<code>python demo-server.py m5</code>. Saved runs and the simulation still work here.";
+      "<code>python demo-server.py m4</code>. Saved runs and the simulation still work here.";
   } else {
     navigator.serial.addEventListener("disconnect", e => { if (e.target === port) disconnect(); });
     navigator.serial.addEventListener("connect", () => autoConnect());
     announceNewTab(); setTimeout(autoConnect, 300);
   }
 }
-// m5-dashboard.html?sim (or ?sim=20 for the speed): start the simulated board right away
+// m4-dashboard.html?sim (or ?sim=20 for the speed): start the simulated board right away
 const qs = new URLSearchParams(location.search);
 if (qs.has("sim")) {
   const sp = qs.get("sim");

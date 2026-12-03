@@ -1,0 +1,753 @@
+# m5-house.py  -  Final project (Group 7) · M5 hedgehog house  ·  runs ON THE BOARD
+# =============================================================================
+# WHAT IT DOES
+#   The sonar of m4-sonar.py looks over a house painted on an A4 sheet and
+#   follows the hedgehog (the target) from room to room:
+#       KITCHEN     top left       eats      -> gains lives
+#       BEDROOM     bottom left    sleeps    -> gains lives (much faster once asleep)
+#       PLAYGROUND  top right      plays     -> loses lives
+#       BATHROOM    bottom right             -> loses lives
+#       HALLWAY / PORCH                      -> nothing changes
+#   The longer it stays in a room (dwell), the stronger the effect. At 0 lives
+#   it's game over; a long nap in the bedroom brings it back (or the button).
+#   The LEDs and the buzzer show where it is and what it does. Every line also
+#   goes out of the second USB-C port to m5-house.html, the live house on the laptop.
+#
+# THE HOUSE  (A4 landscape, our floor plan; cm from the paper's bottom-left corner)
+#
+#    y 20 +------------+------+-------------+
+#         |  KITCHEN   |  H   | PLAYGROUND  |
+#    y 11 +------------+  A   +-------------+
+#         |  BEDROOM   |  L   |  BATHROOM   |
+#    y  3 +------------+--L---+-------------+
+#              PORCH      [S]                     S = sensor, centred, just below the paper
+#       x 1.5        12.85  16.85          28.2
+#
+#   Each sweep gives the hedgehog's angle and distance; that is turned into
+#   x, y on the paper (hog_x / hog_y) and looked up in the plan above.
+#   Hysteresis: it only leaves a room once it is more than WALL_MARGIN_CM past
+#   the room's wall, so it doesn't flicker while sitting on a wall line.
+#   Servo 0° points to the RIGHT when you stand behind the sensor.
+#
+# TRACKING
+#   Same baseline idea as m4-sonar.py (empty-house sweeps, then "changed" angles;
+#   the closest changed angle is the hedgehog). Once it's found, the next sweep
+#   only covers TRACK_DEG around it, so the position updates every ~2 s instead
+#   of every ~6 s. Lost -> a full sweep again.
+#
+# THE LEDS AND THE BUZZER
+#   onboard RGB   colour of the room: kitchen orange, bedroom purple breathing
+#                 (slower when asleep), playground rainbow, bathroom blue wave,
+#                 hallway / porch dim white, away off, game over red pulse
+#   green LED     on while the hedgehog gains lives, flashes on every new heart
+#   red LED       flashes on every lost heart, blinks faster as lives run low,
+#                 on at game over
+#   buzzer        a jingle per room on entering, then the room's sound (nom nom,
+#                 snoring, play blips, drips), heartbeat when lives are low,
+#                 game over / revive tunes
+#   button        new game
+#
+# WIRING (as m4-sonar.py, plus)
+#   GPIO7 --- piezo buzzer (+) ; buzzer (-) --- GND     (passive piezo: PWM tones)
+#   GPIO4 --- push button --- GND                       (internal pull-up)
+#   Onboard RGB LED on GPIO48: nothing to wire.
+#
+# OUTPUT (on top of m4-sonar.py's lines)
+#   timestamp_ms,hog_x,<cm> / hog_y,<cm>   where on the paper, every sweep it's found
+#   timestamp_ms,room,<kitchen|bedroom|playground|bathroom|hallway|porch|away>   on every change
+#   timestamp_ms,dwell_ms,<ms>        time spent in the room it just left
+#   timestamp_ms,lives,<x>            every second while it changes, and every sweep
+#   timestamp_ms,heart,<+1|-1>        a whole heart gained / lost
+#   timestamp_ms,asleep,1             fell asleep in the bedroom
+#   timestamp_ms,gameover,1 / revive,1 / newgame,1
+#
+# HOW TO RUN
+#   Ctrl+Alt+D in VS Code with this file open (or python demo-server.py m5, then
+#   MicroPico Run). Then: object at 20 cm straight ahead (calibration), take it
+#   out and keep the house EMPTY (baseline), then put the hedgehog in the house.
+#
+# DATA PORT CONFIGURATION (as m4-sonar.py)
+DATA_UART = 1
+DATA_TX_PIN = 43
+DATA_RX_PIN = 44
+DATA_BAUD = 115200      # must match BAUD in m5-house.html / demo-server.py
+KEEP_LINES = 150
+RECENT_LINES = 45
+# PIN CONFIGURATION
+TRIG_PIN = 17
+ECHO_PIN = 18
+RED_PIN = 5
+GREEN_PIN = 6
+SERVO_PIN = 21
+BUZZER_PIN = 7
+RGB_PIN = 48
+BUTTON_PIN = 4
+# SONAR SETTINGS
+CENTER_DEG = 90
+RIGHT_END_DEG = 0
+LEFT_END_DEG = 180
+STEP_DEG = 10
+SETTLE_MS = 150
+FIRST_MOVE_MS = 800
+RAMP_MS = 40
+CALIB_N = 10
+CALIB_CM = 20.0
+CALIB_TOL_CM = 5
+CALIB_MAX_OFFSET_CM = 5
+CLEAR_MS = 5000
+PINGS_PER_ANGLE = 3
+MIN_GOOD = 2
+PING_GAP_MS = 60
+ECHO_TIMEOUT_US = 30000
+MIN_CM = 2
+SCAN_MAX_CM = 45
+SOUND_CM_PER_US = 0.0343
+BASELINE_SWEEPS = 2
+CHANGE_CM = 4
+TRACK_DEG = 30          # tracking sweeps cover the last angle ± this
+SAME_HOG_CM = 1.5       # changed angles this close to the nearest one see the same hedgehog
+MIN_PULSE_US = 500
+MAX_PULSE_US = 2500
+# HOUSE SETTINGS (cm from the paper's bottom-left corner, as on our floor plan)
+PAPER_W_CM = 29.7
+PAPER_H_CM = 21.0
+SENSOR_X_CM = 14.85     # centre of the long edge
+SENSOR_Y_CM = -1.0      # the sensor sits just outside the paper
+HOUSE_X0_CM = 1.5       # outer walls
+HOUSE_X1_CM = 28.2
+HOUSE_Y0_CM = 3.0       # below this: the porch
+HOUSE_Y1_CM = 20.0
+HALL_X0_CM = 12.85      # hallway walls
+HALL_X1_CM = 16.85
+MID_Y_CM = 11.0         # kitchen / bedroom and playground / bathroom wall
+WALL_MARGIN_CM = 1.0    # hysteresis: this far past a wall before it changes room
+OUTSIDE_CM = 3.0        # further than this outside the house walls -> away
+HOG_RADIUS_CM = 2.0     # the sonar sees the hedgehog's front: add this to reach its middle
+LOST_SWEEPS = 2         # sweeps without the hedgehog before it counts as "away"
+# GAME SETTINGS
+MAX_LIVES = 5
+START_LIVES = 3
+LOW_LIVES = 1.5         # heartbeat + red blinking below this
+KITCHEN_RATE = 2.0      # lives per minute (before the dwell boost)
+BEDROOM_RATE = 0.5      # awake
+ASLEEP_RATE = 4.0       # asleep
+PLAYGROUND_RATE = -3.0
+BATHROOM_RATE = -4.0
+SLEEP_MS = 8000         # in bed this long -> asleep
+DWELL_RAMP_S = 20       # the effect grows +100 % every this many seconds in the room
+DWELL_MAX_X = 3         # ... up to this many times the base rate
+REVIVE_MS = 10000       # after game over: a nap this long in the bedroom revives it
+LIVES_EVERY_MS = 1000
+SOUND = True
+BUZZ_DUTY = 8000        # loudness, 0-32768
+RGB_MAX = 60            # brightness of the onboard RGB, 0-255
+# =============================================================================
+
+from machine import UART, Pin, PWM, time_pulse_us
+import neopixel
+import math
+import random
+import time
+
+HEAD = ("timestamp_ms", "config_")
+KEEP = ("calib_", "baseline_", "room", "dwell_ms", "gameover", "revive", "newgame", "asleep")
+
+
+class DataPort:
+    """m4-sonar.py's data port; also takes "n" from the laptop = new game."""
+
+    def __init__(self):
+        self.uart = UART(DATA_UART, baudrate=DATA_BAUD, tx=DATA_TX_PIN, rx=DATA_RX_PIN)
+        self.head = []
+        self.keep = []
+        self.recent = []
+        self.new_game = False
+
+    def poll(self):
+        if not self.uart.any():
+            return
+        got = self.uart.read() or b""
+        if b"n" in got:
+            self.new_game = True
+        if b"?" in got:
+            for old in self.head + self.keep + self.recent:
+                self.uart.write(old + "\n")
+
+    def add(self, line):
+        self.poll()
+        parts = line.split(",")
+        key = parts[1] if len(parts) == 3 else ""
+        if any(key.startswith(k) for k in HEAD):
+            self.head.append(line)
+        elif any(key.startswith(k) for k in KEEP):
+            self.keep.append(line)
+            if len(self.keep) > KEEP_LINES:
+                self.keep.pop(0)
+        else:
+            self.recent.append(line)
+            if len(self.recent) > RECENT_LINES:
+                self.recent.pop(0)
+        self.uart.write(line + "\n")
+
+
+_print = print
+
+
+def print(*args):
+    line = " ".join(str(a) for a in args)
+    _print(line)
+    data.add(line)
+
+
+data = DataPort()
+_print("# sending data on the second USB-C port (GPIO{} TX, {} baud)".format(
+    DATA_TX_PIN, DATA_BAUD))
+
+trig = Pin(TRIG_PIN, Pin.OUT, value=0)
+echo = Pin(ECHO_PIN, Pin.IN)
+red = Pin(RED_PIN, Pin.OUT, value=0)
+green = Pin(GREEN_PIN, Pin.OUT, value=0)
+button = Pin(BUTTON_PIN, Pin.IN, Pin.PULL_UP)
+pixel = neopixel.NeoPixel(Pin(RGB_PIN), 1)
+buzzer = PWM(Pin(BUZZER_PIN), freq=1000, duty_u16=0)
+
+NAN = float("nan")
+KITCHEN, BEDROOM, PLAYGROUND, BATHROOM = "kitchen", "bedroom", "playground", "bathroom"
+HALLWAY, PORCH, AWAY = "hallway", "porch", "away"
+RATES = {KITCHEN: KITCHEN_RATE, BEDROOM: BEDROOM_RATE, PLAYGROUND: PLAYGROUND_RATE,
+         BATHROOM: BATHROOM_RATE}
+
+# (Hz, ms) - 0 Hz is a rest
+ENTER_TUNE = {
+    KITCHEN: [(523, 80), (659, 80), (784, 140)],
+    BEDROOM: [(392, 160), (330, 160), (262, 300)],
+    PLAYGROUND: [(880, 60), (0, 30), (880, 60), (1175, 140)],
+    BATHROOM: [(1200, 60), (900, 60), (600, 60), (400, 160)],
+    HALLWAY: [(660, 40)],
+    PORCH: [(440, 60), (550, 60)],
+    AWAY: [(300, 120), (0, 60), (300, 120)],
+}
+NOM = [(700, 40), (0, 50), (820, 40)]
+SNORE = [(110, 400), (0, 200), (98, 500)]
+DRIP = [(1500, 20), (0, 40), (1150, 25)]
+HEARTBEAT = [(150, 60), (0, 110), (150, 70)]
+HEART_UP = [(988, 60), (1319, 90)]
+HEART_DOWN = [(300, 80), (200, 140)]
+GAME_OVER = [(523, 220), (494, 220), (466, 220), (440, 600)]
+HAPPY = [(523, 100), (659, 100), (784, 100), (1047, 260)]
+
+
+def is_nan(x):
+    return x != x
+
+
+def median(values):
+    s = sorted(values)
+    mid = len(s) // 2
+    return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2
+
+
+def hue_to_rgb(hue):
+    sector = int(hue * 6) % 6
+    f = hue * 6 - int(hue * 6)
+    return ((1, f, 0), (1 - f, 1, 0), (0, 1, f), (0, 1 - f, 1), (f, 0, 1), (1, 0, 1 - f))[sector]
+
+
+class Effects:
+    """LEDs and buzzer, updated from wait() so they keep moving during a sweep."""
+
+    def __init__(self):
+        self.notes = []
+        self.note_end = 0
+        self.mode = "setup"        # setup | <room> | gameover
+        self.asleep = False
+        self.gaining = False
+        self.lives = START_LIVES
+        self.flash_red = 0
+        self.flash_green = 0
+        self.next_sound = 0
+
+    def play(self, tune):
+        if SOUND:
+            self.notes = list(tune)
+            self.note_end = 0
+
+    def flash(self, led, now):
+        if led == "red":
+            self.flash_red = time.ticks_add(now, 250)
+        else:
+            self.flash_green = time.ticks_add(now, 250)
+
+    def tick(self, now):
+        if time.ticks_diff(now, self.note_end) >= 0:
+            if self.notes:
+                hz, ms = self.notes.pop(0)
+                if hz:
+                    buzzer.freq(hz)
+                    buzzer.duty_u16(BUZZ_DUTY)
+                else:
+                    buzzer.duty_u16(0)
+                self.note_end = time.ticks_add(now, ms)
+            else:
+                buzzer.duty_u16(0)
+                self.ambient(now)
+        self.leds(now)
+
+    def ambient(self, now):
+        """The room's own sound every few seconds."""
+        if time.ticks_diff(now, self.next_sound) < 0:
+            return
+        gap = 3000
+        if self.mode in ("setup", "gameover"):
+            return
+        if self.lives < LOW_LIVES:
+            self.play(HEARTBEAT)
+            gap = int(400 + 800 * self.lives / LOW_LIVES)
+        elif self.mode == KITCHEN:
+            self.play(NOM)
+            gap = 2500
+        elif self.mode == BEDROOM and self.asleep:
+            self.play(SNORE)
+            gap = 3500
+        elif self.mode == PLAYGROUND:
+            self.play([(random.choice((660, 880, 990, 1175, 1320)), 50)])
+            gap = random.choice((300, 500, 900))
+        elif self.mode == BATHROOM:
+            self.play(DRIP)
+            gap = 2200
+        self.next_sound = time.ticks_add(now, gap)
+
+    def leds(self, now):
+        m = self.mode
+        if m == "setup":
+            return                 # calibration / self-test drive the LEDs themselves
+        t = now / 1000
+        if m == KITCHEN:
+            c, lvl = (1, 0.45, 0), 0.8 + 0.2 * math.sin(t * 9)
+        elif m == BEDROOM:
+            c = (0.5, 0.1, 1)
+            lvl = (1 - math.cos(t * (1.2 if self.asleep else 3))) / 2 * (0.5 if self.asleep else 1)
+        elif m == PLAYGROUND:
+            c, lvl = hue_to_rgb((t / 2) % 1), 1
+        elif m == BATHROOM:
+            c, lvl = (0, 0.4, 1), 0.55 + 0.45 * math.sin(t * 4)
+        elif m == "gameover":
+            c, lvl = (1, 0, 0), (1 - math.cos(t * 2)) / 2
+        elif m in (HALLWAY, PORCH):
+            c, lvl = (1, 1, 1), 0.15
+        else:
+            c, lvl = (0, 0, 0), 0
+        pixel[0] = tuple(int(x * lvl * RGB_MAX) for x in c)
+        pixel.write()
+
+        r = m == "gameover" or time.ticks_diff(self.flash_red, now) > 0
+        if not r and self.lives < LOW_LIVES:
+            period = 200 + 600 * self.lives / LOW_LIVES
+            r = (now % int(period)) < period / 2
+        g = time.ticks_diff(self.flash_green, now) > 0 or (self.gaining and m != "gameover")
+        red.value(1 if r else 0)
+        green.value(1 if g else 0)
+
+    def off(self):
+        buzzer.duty_u16(0)
+        pixel[0] = (0, 0, 0)
+        pixel.write()
+        red.value(0)
+        green.value(0)
+
+
+fx = Effects()
+house = None
+pressed_at = None
+
+
+def wait(ms):
+    """sleep_ms that keeps the LEDs, buzzer, lives, button and laptop commands going."""
+    global pressed_at
+    end = time.ticks_add(time.ticks_ms(), ms)
+    while True:
+        now = time.ticks_ms()
+        fx.tick(now)
+        data.poll()
+        if house:
+            house.tick(now)
+            if button.value() == 0:
+                if pressed_at is None:
+                    pressed_at = now
+                elif pressed_at != -1 and time.ticks_diff(now, pressed_at) > 50:
+                    pressed_at = -1        # once per press, not again while held
+                    house.new_game(now)
+            else:
+                pressed_at = None
+            if data.new_game:
+                data.new_game = False
+                house.new_game(now)
+        left = time.ticks_diff(end, now)
+        if left <= 0:
+            return
+        time.sleep_ms(min(left, 10))
+
+
+def duty_for(angle):
+    pulse_us = MIN_PULSE_US + (MAX_PULSE_US - MIN_PULSE_US) * angle / 180
+    return int(pulse_us / 20000 * 65535)
+
+
+# never deinit'ed: see the note at PWM(...) in m4-sonar.py
+servo = PWM(Pin(SERVO_PIN), freq=50, duty_u16=duty_for(CENTER_DEG))
+servo_at = CENTER_DEG
+
+
+def write_angle(angle):
+    global servo_at
+    servo.duty_u16(duty_for(angle))
+    servo_at = angle
+
+
+def move_to(angle):
+    step = STEP_DEG if angle > servo_at else -STEP_DEG
+    for a in range(servo_at + step, angle, step):
+        write_angle(a)
+        wait(RAMP_MS)
+    write_angle(angle)
+    wait(SETTLE_MS)
+
+
+def ping_us():
+    trig.value(0)
+    time.sleep_us(2)
+    trig.value(1)
+    time.sleep_us(10)
+    trig.value(0)
+    return time_pulse_us(echo, 1, ECHO_TIMEOUT_US)
+
+
+def read_cm():
+    us = ping_us()
+    if us == -2:
+        return None, "no_echo_start"
+    if us == -1:
+        return None, "timeout"
+    cm = us * SOUND_CM_PER_US / 2
+    if cm < MIN_CM:
+        return None, "too_close"
+    if cm > SCAN_MAX_CM:
+        return None, "too_far"
+    return cm, None
+
+
+def calibrate():
+    print("# calibrating: keep the object at {:.0f} cm, straight ahead".format(CALIB_CM))
+    red.value(1)
+    green.value(1)
+    samples = []
+    while len(samples) < CALIB_N:
+        wait(PING_GAP_MS)
+        cm, reason = read_cm()
+        now = time.ticks_ms()
+        if cm is None:
+            print("{},rejected,{}".format(now, reason))
+            continue
+        if abs(cm - CALIB_CM) > CALIB_TOL_CM:
+            print("{},rejected,calib_implausible".format(now))
+            continue
+        samples.append(cm)
+        print("{},calib_raw_cm,{:.1f}".format(now, cm))
+    red.value(0)
+    green.value(0)
+    s = sorted(samples)
+    offset = median(s) - CALIB_CM
+    now = time.ticks_ms()
+    print("{},calib_offset_cm,{:.2f}".format(now, offset))
+    print("{},calib_spread_cm,{:.2f}".format(now, s[-1] - s[0]))
+    if abs(offset) > CALIB_MAX_OFFSET_CM:
+        print("# WARNING: offset {:.1f} cm is large - is the object really at {:.0f} cm?".format(
+            offset, CALIB_CM))
+    return offset
+
+
+def measure_angle(offset):
+    good = []
+    for i in range(PINGS_PER_ANGLE):
+        if i:
+            wait(PING_GAP_MS)
+        cm, _ = read_cm()
+        if cm is not None:
+            good.append(cm)
+    return median(good) - offset if len(good) >= MIN_GOOD else NAN
+
+
+def is_changed(cm, base):
+    if is_nan(cm):
+        return False
+    if is_nan(base):
+        return True
+    return base - cm > CHANGE_CM
+
+
+def to_paper(cm, angle):
+    """Sonar reading -> cm on the paper, from its bottom-left corner."""
+    if is_nan(cm) or is_nan(angle):
+        return NAN, NAN
+    a = math.radians(angle)
+    r = cm + HOG_RADIUS_CM
+    return SENSOR_X_CM + r * math.cos(a), SENSOR_Y_CM + r * math.sin(a)
+
+
+def area(x, y):
+    """Our floor plan: which room (or hallway / porch / away) x, y is in."""
+    if (x < HOUSE_X0_CM - OUTSIDE_CM or x > HOUSE_X1_CM + OUTSIDE_CM
+            or y > HOUSE_Y1_CM + OUTSIDE_CM):
+        return AWAY
+    if y < HOUSE_Y0_CM:
+        return PORCH
+    if x < HALL_X0_CM:
+        return KITCHEN if y >= MID_Y_CM else BEDROOM
+    if x > HALL_X1_CM:
+        return PLAYGROUND if y >= MID_Y_CM else BATHROOM
+    return HALLWAY
+
+
+class House:
+    """Which room the hedgehog is in, and its lives."""
+
+    def __init__(self, now):
+        self.games = 0
+        self.new_game(now)
+
+    def new_game(self, now):
+        self.games += 1
+        self.lives = START_LIVES
+        self.dead = False
+        self.asleep = False
+        self.room = None
+        self.since = now
+        self.last = now
+        self.last_print = now
+        self.lost = 0
+        fx.mode = AWAY
+        fx.lives = self.lives
+        fx.gaining = False
+        fx.play(HAPPY)
+        print("{},newgame,{}".format(now, self.games))
+        print("{},lives,{:.2f}".format(now, self.lives))
+
+    def classify(self, x, y):
+        if is_nan(x):
+            self.lost += 1
+            return self.room if self.lost < LOST_SWEEPS else AWAY
+        self.lost = 0
+        m = WALL_MARGIN_CM
+        for dx, dy in ((0, 0), (m, 0), (-m, 0), (0, m), (0, -m)):
+            if self.room is not None and area(x + dx, y + dy) == self.room:
+                return self.room   # still within WALL_MARGIN_CM of its room
+        return area(x, y)
+
+    def rate(self, now):
+        if self.dead or self.room not in RATES:
+            return 0
+        if self.room == BEDROOM:
+            base = ASLEEP_RATE if self.asleep else BEDROOM_RATE
+        else:
+            base = RATES[self.room]
+        dwell_s = time.ticks_diff(now, self.since) / 1000
+        return base * min(1 + dwell_s / DWELL_RAMP_S, DWELL_MAX_X)
+
+    def tick(self, now):
+        dt = time.ticks_diff(now, self.last)
+        if dt < 100:
+            return
+        self.last = now
+        dwell = time.ticks_diff(now, self.since)
+        if self.room == BEDROOM and not self.asleep and dwell >= SLEEP_MS:
+            self.asleep = fx.asleep = True
+            print("{},asleep,1".format(now))
+        if self.dead:
+            if self.room == BEDROOM and dwell >= REVIVE_MS:
+                self.dead = False
+                self.lives = START_LIVES
+                self.since = now
+                fx.mode = BEDROOM
+                fx.play(HAPPY)
+                print("{},revive,1".format(now))
+                print("{},lives,{:.2f}".format(now, self.lives))
+            return
+        r = self.rate(now)
+        fx.gaining = r > 0
+        if r == 0:
+            return
+        old = self.lives
+        self.lives = max(0.0, min(float(MAX_LIVES), self.lives + r * dt / 60000))
+        fx.lives = self.lives
+        if int(self.lives) > int(old):
+            fx.flash("green", now)
+            fx.play(HAPPY if self.lives >= MAX_LIVES else HEART_UP)
+            print("{},heart,1".format(now))
+        elif math.ceil(self.lives) < math.ceil(old):
+            fx.flash("red", now)
+            fx.play(HEART_DOWN)
+            print("{},heart,-1".format(now))
+        if self.lives <= 0:
+            self.dead = True
+            fx.mode = "gameover"
+            fx.gaining = False
+            fx.play(GAME_OVER)
+            print("{},lives,0.00".format(now))
+            print("{},gameover,1".format(now))
+            return
+        if time.ticks_diff(now, self.last_print) >= LIVES_EVERY_MS:
+            self.last_print = now
+            print("{},lives,{:.2f}".format(now, self.lives))
+
+    def update(self, now, cm, angle):
+        """Once per sweep, with the hedgehog's position (NAN if not found)."""
+        self.tick(now)
+        x, y = to_paper(cm, angle)
+        if not is_nan(x):
+            print("{},hog_x,{:.1f}".format(now, x))
+            print("{},hog_y,{:.1f}".format(now, y))
+        room = self.classify(x, y)
+        if room != self.room:
+            if self.room is not None:
+                print("{},dwell_ms,{}".format(now, time.ticks_diff(now, self.since)))
+            self.room = room
+            self.since = now
+            self.asleep = fx.asleep = False
+            if not self.dead:
+                fx.mode = room
+                fx.next_sound = time.ticks_add(now, 1500)
+                fx.play(ENTER_TUNE[room])
+            print("{},room,{}".format(now, room))
+        print("{},lives,{:.2f}".format(now, self.lives))
+        self.last_print = now
+
+
+def self_test():
+    for led in (red, green, red, green):
+        led.value(1)
+        wait(250)
+        led.value(0)
+        wait(100)
+    for c in ((RGB_MAX, 0, 0), (0, RGB_MAX, 0), (0, 0, RGB_MAX), (0, 0, 0)):
+        pixel[0] = c
+        pixel.write()
+        wait(200)
+    fx.play(HAPPY)
+    wait(700)
+
+
+def sweep_order(all_angles, target_angle, sweep):
+    if is_nan(target_angle):
+        return all_angles if sweep % 2 == 0 else all_angles[::-1]
+    target_angle = round(target_angle / STEP_DEG) * STEP_DEG
+    lo = max(min(all_angles), target_angle - TRACK_DEG)
+    hi = min(max(all_angles), target_angle + TRACK_DEG)
+    window = [a for a in all_angles if lo <= a <= hi]
+    # start from the end the servo is closest to
+    return window if abs(servo_at - lo) <= abs(servo_at - hi) else window[::-1]
+
+
+def main():
+    global house
+    self_test()
+    step = STEP_DEG if LEFT_END_DEG > RIGHT_END_DEG else -STEP_DEG
+    all_angles = sorted(range(RIGHT_END_DEG, LEFT_END_DEG + step, step))
+    print("timestamp_ms,sensor,value")
+    write_angle(CENTER_DEG)
+    wait(FIRST_MOVE_MS)
+    offset = calibrate()
+
+    print("# calibration done: take the object OUT, keep the house EMPTY "
+          "for the first {} sweeps (baseline)".format(BASELINE_SWEEPS))
+    for _ in range(CLEAR_MS // 500):
+        green.value(1)
+        wait(250)
+        green.value(0)
+        wait(250)
+    move_to(RIGHT_END_DEG)
+
+    history = {a: [] for a in all_angles}
+    baseline = None
+    sweep = 0
+    target_angle = NAN
+    try:
+        while True:
+            order = sweep_order(all_angles, target_angle, sweep) if baseline else (
+                all_angles if sweep % 2 == 0 else all_angles[::-1])
+            print("{},sweep,{}".format(time.ticks_ms(), sweep))
+            target_cm, target_angle = NAN, NAN
+            hits = []
+            for angle in order:
+                if abs(angle - servo_at) > STEP_DEG:
+                    move_to(angle)
+                else:
+                    write_angle(angle)
+                    wait(SETTLE_MS)
+                cm = measure_angle(offset)
+                now = time.ticks_ms()
+                print("{},scan_{},{:.1f}".format(now, angle, cm))
+                if baseline is None:
+                    history[angle].append(cm)
+                    continue
+                if is_changed(cm, baseline[angle]):
+                    print("{},changed,{}".format(now, angle))
+                    hits.append((cm, angle))
+                    if is_nan(target_cm) or cm < target_cm:
+                        target_cm, target_angle = cm, angle
+
+            # the beam is ~30° wide, so 2-3 angles see the hedgehog: its middle is
+            # their average angle (the nearest one alone jumps ~2.5 cm per sweep)
+            same = [a for c, a in hits if c - target_cm <= SAME_HOG_CM]
+            if same:
+                target_angle = sum(same) / len(same)
+
+            sweep += 1
+            now = time.ticks_ms()
+            if baseline is None:
+                if sweep == BASELINE_SWEEPS:
+                    baseline = {}
+                    for a in all_angles:
+                        good = [x for x in history[a] if not is_nan(x)]
+                        baseline[a] = median(good) if good else NAN
+                        print("{},baseline_{},{:.1f}".format(now, a, baseline[a]))
+                    house = House(now)
+                    print("# baseline done, put the hedgehog in the house")
+                continue
+            print("{},target_angle,{:.0f}".format(now, target_angle))
+            print("{},target_cm,{:.1f}".format(now, target_cm))
+            house.update(now, target_cm, target_angle)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        h, house = house, None
+        fx.notes = []
+        fx.mode = "setup"
+        fx.off()
+        move_to(CENTER_DEG)
+        print("# stopped after {} sweeps, holding 90 degrees".format(sweep))
+        if h:
+            print("# games: {}, lives at the end: {:.2f}".format(h.games, h.lives))
+
+
+try:
+    for name, value in (("max_cm", SCAN_MAX_CM),
+                        ("baseline_sweeps", BASELINE_SWEEPS), ("calib_cm", CALIB_CM),
+                        ("calib_n", CALIB_N), ("clear_ms", CLEAR_MS), ("change_cm", CHANGE_CM),
+                        ("step_deg", STEP_DEG), ("paper_w_cm", PAPER_W_CM),
+                        ("paper_h_cm", PAPER_H_CM), ("sensor_x_cm", SENSOR_X_CM),
+                        ("sensor_y_cm", SENSOR_Y_CM), ("house_x0_cm", HOUSE_X0_CM),
+                        ("house_x1_cm", HOUSE_X1_CM), ("house_y0_cm", HOUSE_Y0_CM),
+                        ("house_y1_cm", HOUSE_Y1_CM), ("hall_x0_cm", HALL_X0_CM),
+                        ("hall_x1_cm", HALL_X1_CM), ("mid_y_cm", MID_Y_CM),
+                        ("wall_margin_cm", WALL_MARGIN_CM), ("hog_radius_cm", HOG_RADIUS_CM),
+                        ("max_lives", MAX_LIVES),
+                        ("start_lives", START_LIVES), ("low_lives", LOW_LIVES),
+                        ("kitchen_rate", KITCHEN_RATE), ("bedroom_rate", BEDROOM_RATE),
+                        ("asleep_rate", ASLEEP_RATE), ("playground_rate", PLAYGROUND_RATE),
+                        ("bathroom_rate", BATHROOM_RATE), ("sleep_ms", SLEEP_MS),
+                        ("dwell_ramp_s", DWELL_RAMP_S), ("dwell_max_x", DWELL_MAX_X),
+                        ("revive_ms", REVIVE_MS)):
+        print("{},config_{},{}".format(time.ticks_ms(), name, value))
+    main()
+finally:
+    print("# board stopped")

@@ -5,9 +5,8 @@
 #   SECOND USB-C port. Every line the board prints still appears in the
 #   MicroPico terminal as usual, and is also sent out of the second port.
 #   The laptop reads that port and shows it live:
-#     M4  m4-map.html        the sonar map
-#     M5  m5-dashboard.html  the full dashboard (map, timeline, waterfall, visits)
-#   Both pages use this same board script.
+#     M4  m4-dashboard.html  the full dashboard (map, timeline, waterfall, visits)
+#   (M5, the hedgehog house, has its own board script: m5-house.py)
 #
 #   Below the data-port part is a COPY of sonar-scan.py (settings and code;
 #   its long explanation is only in sonar-scan.py). If you change a setting in
@@ -15,15 +14,14 @@
 #
 # THE TWO USB-C PORTS (ESP32-S3 DevKitC)
 #   "USB"          native USB          -> MicroPico: Run / Stop / terminal (COM3)
-#   "UART" / "COM" USB-to-serial chip  -> the data line to m4-map.html
+#   "UART" / "COM" USB-to-serial chip  -> the data line to m4-dashboard.html
 #                  wired inside the board to GPIO43 (TX) and GPIO44 (RX)
 #   Plug BOTH into the laptop. Windows shows the second one as a new COM port
 #   (CP210x or CH343 in Device Manager).
 #
 # HOW TO RUN (VS Code, with this file open)
-#   Ctrl+Alt+S   M4: opens the sonar map in the browser and runs this file
-#   Ctrl+Alt+D   M5: opens the dashboard in the browser and runs this file
-#   (Or: python demo-server.py m4 / m5 on the laptop, then MicroPico Run.)
+#   Ctrl+Alt+S   M4: opens the dashboard in the browser and runs this file
+#   (Or: python demo-server.py m4 on the laptop, then MicroPico Run.)
 #   1. Place the object at 20 cm straight ahead for the calibration.
 #   2. Take it out, keep the arena EMPTY for the baseline sweeps.
 #   3. Place the target. Stop as usual (MicroPico Stop): the servo walks back
@@ -34,7 +32,7 @@
 DATA_UART = 1           # UART1, moved onto the pins of the second USB-C port
 DATA_TX_PIN = 43        # board -> laptop
 DATA_RX_PIN = 44        # laptop -> board (only "send me the backlog")
-DATA_BAUD = 115200      # must match BAUD in m4-map.html / m5-dashboard.html / demo-server.py
+DATA_BAUD = 115200      # must match BAUD in m4-dashboard.html / demo-server.py
 KEEP_LINES = 150        # baseline / crossing / dwell lines kept for a late laptop
 RECENT_LINES = 45       # plus the last lines (about one sweep)
 # =============================================================================

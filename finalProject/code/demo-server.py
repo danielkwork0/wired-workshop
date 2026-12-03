@@ -2,9 +2,9 @@
 # =============================================================================
 # WHAT IT DOES
 #   Opens the live pages for the demo in the browser:
-#     m4  sonar map        (m4-map.html)        http://127.0.0.1:8765/m4
-#     m5  dashboard        (m5-dashboard.html)  http://127.0.0.1:8765/m5
-#   The board runs m4-sonar.py, which sends every line it prints out of its
+#     m4  sonar dashboard  (m4-dashboard.html)  http://127.0.0.1:8765/m4   board: m4-sonar.py
+#     m5  hedgehog house   (m5-house.html)      http://127.0.0.1:8765/m5   board: m5-house.py
+#   The board script sends every line it prints out of its
 #   SECOND USB-C port (COM5 here). This helper reads that port and hands the
 #   lines to the pages (a browser page served this way can't open the port).
 #
@@ -15,11 +15,11 @@
 #   the last page is closed, which frees the data port again.
 #
 # HOW TO RUN
-#   VS Code, with m4-sonar.py open:
-#     Ctrl+Alt+S   M4 sonar map + MicroPico Run
-#     Ctrl+Alt+D   M5 dashboard + MicroPico Run
+#   VS Code:
+#     Ctrl+Alt+S   M4 sonar dashboard + MicroPico Run   (m4-sonar.py open)
+#     Ctrl+Alt+D   M5 hedgehog house + MicroPico Run    (m5-house.py open)
 #   Or Terminal > Run Task... > "Demo M4: sonar map" / "Demo M5: dashboard".
-#   Or in a terminal (then press MicroPico Run on m4-sonar.py):
+#   Or in a terminal (then press MicroPico Run on the board script):
 #     python demo-server.py m4
 #     python demo-server.py m5        (no argument = m5)
 #   M3 (m3-mvi.py) has no laptop page: just MicroPico Run, output in its terminal.
@@ -51,7 +51,7 @@ import serial
 from serial.tools import list_ports
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PAGES = {"m4": "m4-map.html", "m5": "m5-dashboard.html"}
+PAGES = {"m4": "m4-dashboard.html", "m5": "m5-house.html"}
 LOG = os.path.join(HERE, "demo-server.log")
 URL = "http://127.0.0.1:{}/".format(HTTP_PORT)
 NATIVE_USB_VID = 0x303A                     # the board's own USB = MicroPico's port
@@ -80,6 +80,7 @@ class Hub:
         self.csv = None
         self.csv_name = ""
         self.seen_sweep = False
+        self.ser = None
         self.last_poll = time.time() + START_GRACE_S - IDLE_EXIT_S
 
     def set_status(self, text, connected):
@@ -137,6 +138,7 @@ def serial_loop(hub):
             time.sleep(2)
             continue
         hub.set_status("connected to the board's data port " + name, True)
+        hub.ser = ser
         ser.write(b"?\n")            # ask for the settings, the baseline and the recent lines
         buf = b""
         try:
@@ -153,6 +155,7 @@ def serial_loop(hub):
         except (serial.SerialException, OSError):
             hub.set_status("lost {} (cable unplugged?)".format(name), False)
         finally:
+            hub.ser = None
             try:
                 ser.close()
             except Exception:
@@ -188,6 +191,16 @@ def make_handler(hub):
                 reply = {"session": hub.session, "next": since + len(new), "lines": new,
                          "status": hub.status, "connected": hub.connected, "csv": hub.csv_name}
                 self.send(200, json.dumps(reply).encode(), "application/json")
+            elif url.path == "/send":
+                # m5-house.html's "New game": one command character to the board
+                c = parse_qs(url.query).get("c", [""])[0][:1]
+                ser = hub.ser
+                if c and ser:
+                    try:
+                        ser.write(c.encode() + b"\n")
+                    except (serial.SerialException, OSError):
+                        pass
+                self.send(200, b"ok", "text/plain")
             elif url.path == "/ping":
                 self.send(200, b"sonar-server", "text/plain")
             else:
