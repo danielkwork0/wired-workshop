@@ -46,21 +46,22 @@
 #   buzzer        a jingle per room on entering, then the room's sound (nom nom,
 #                 snoring, play blips, drips), heartbeat when lives are low,
 #                 game over / revive tunes
-#                 (mute / unmute from the laptop: "Buzzer" in m5-house.html)
-#   bedroom fan   a second servo that swings back and forth like a fan,
-#                 on / off from the laptop ("Fan" in m5-house.html)
+#                 (the mute button in m5-house.html silences it, and the laptop too)
+#   bedroom fan   a second servo: a 360 (continuous rotation) one spins round and
+#                 round like a real fan; a normal 180 one (FAN_360 = False) swings
+#                 back and forth. On / off from the laptop ("Fan" in m5-house.html)
 #   button        new game
 #
 # THE SCREEN (SSD1306 OLED, 128x64, I2C)
 #   The hedgehog's face: chewing in the kitchen, yawning in bed, Zzz asleep,
 #   bouncing in the playground, sulking in the bathroom, worried when lives
 #   are low, X eyes at game over. During setup it also says what to do.
-#   Driver, once: mpremote mip install ssd1306
+#   The driver is built into this file (class SSD1306 below): nothing to install.
 #
 # WIRING (as m4-sonar.py, plus)
 #   GPIO7 --- piezo buzzer (+) ; buzzer (-) --- GND     (passive piezo: PWM tones)
 #   GPIO4 --- push button --- GND                       (internal pull-up)
-#   fan servo (SG90): signal --- GPIO14 ; + --- 5V ; - --- GND
+#   fan servo (SG90 360 / FS90R): orange signal --- GPIO14 ; + --- 5V ; - --- GND
 #   OLED  VCC --- 3V3 ; GND --- GND ; SDA --- GPIO12 ; SCL --- GPIO13
 #   Onboard RGB LED on GPIO48: nothing to wire.
 #
@@ -72,7 +73,7 @@
 #   timestamp_ms,heart,<+1|-1>        a whole heart gained / lost
 #   timestamp_ms,asleep,1             fell asleep in the bedroom
 #   timestamp_ms,fan,<1|0>            bedroom fan on / off (laptop's "f")
-#   timestamp_ms,muted,<1|0>          buzzer muted / unmuted (laptop's "b")
+#   timestamp_ms,muted,<1|0>          buzzer muted / unmuted (laptop's "m" / "u")
 #   timestamp_ms,gameover,1 / revive,1 / newgame,1
 #
 # HOW TO RUN
@@ -161,13 +162,17 @@ OLED_ADDR = 0x3C        # some modules are 0x3D
 OLED_W = 128
 OLED_H = 64
 OLED_EVERY_MS = 150     # a redraw takes ~25 ms, so not on every wait() loop
-FAN_MIN_DEG = 40        # the fan swings between these
+FAN_360 = True          # continuous-rotation servo: spin. False: a normal servo, swing
+FAN_SPIN_US = 1000      # 360 servo speed: 1500 = stop, 1000 / 2000 = full speed each way,
+                        # 1300 = gentle. Beyond 1000-2000 our servo ignores the signal and stops.
+FAN_MIN_DEG = 40        # normal servo: the fan swings between these
 FAN_MAX_DEG = 140
 FAN_PERIOD_MS = 2500    # one swing there and back
 # =============================================================================
 
 from machine import UART, Pin, PWM, I2C, time_pulse_us
 from array import array
+import framebuf
 import neopixel
 import math
 import random
@@ -179,7 +184,7 @@ KEEP = ("calib_", "baseline_", "room", "dwell_ms", "gameover", "revive", "newgam
 
 
 class DataPort:
-    """m4-sonar.py's data port; also takes "n" (new game), "b" (buzzer mute) and "f" (fan) from the laptop."""
+    """m4-sonar.py's data port; also takes "n" (new game), "m" / "u" (mute / unmute) and "f" (fan) from the laptop."""
 
     def __init__(self):
         self.uart = UART(DATA_UART, baudrate=DATA_BAUD, tx=DATA_TX_PIN, rx=DATA_RX_PIN)
@@ -187,7 +192,7 @@ class DataPort:
         self.keep = []
         self.recent = []
         self.new_game = False
-        self.toggle_mute = False
+        self.mute = None           # True / False when the laptop asked to (un)mute
         self.toggle_fan = False
 
     def poll(self):
@@ -196,8 +201,10 @@ class DataPort:
         got = self.uart.read() or b""
         if b"n" in got:
             self.new_game = True
-        if b"b" in got:
-            self.toggle_mute = True
+        if b"m" in got:
+            self.mute = True
+        if b"u" in got:
+            self.mute = False
         if b"f" in got:
             self.toggle_fan = True
         if b"?" in got:
@@ -302,9 +309,9 @@ class Effects:
             self.notes = list(tune)
             self.note_end = 0
 
-    def toggle_mute(self, now):
-        self.muted = not self.muted
-        if self.muted:
+    def set_mute(self, muted, now):
+        self.muted = muted
+        if muted:
             self.notes = []
             buzzer.duty_u16(0)
         print("{},muted,{}".format(now, 1 if self.muted else 0))
@@ -391,6 +398,103 @@ class Effects:
         green.value(0)
 
 
+class SSD1306(framebuf.FrameBuffer):
+    """SSD1306 OLED over I2C: the I2C part of micropython-lib's ssd1306.py (MIT),
+    copied in so the board needs no extra file and MicroPico's Run just works."""
+
+    def __init__(self, width, height, i2c, addr=0x3C):
+        self.i2c = i2c
+        self.addr = addr
+        self.width = width
+        self.height = height
+        self.pages = height // 8
+        self.buffer = bytearray(self.pages * width)
+        self.temp = bytearray(2)
+        self.write_list = [b"\x40", None]       # 0x40: "display data follows"
+        super().__init__(self.buffer, width, height, framebuf.MONO_VLSB)
+        for cmd in (
+            0xAE,                    # display off
+            0x20, 0x00,              # horizontal addressing
+            0x40,                    # start line 0
+            0xA1,                    # column 127 -> SEG0
+            0xA8, height - 1,        # multiplex ratio
+            0xC8,                    # scan from COM[N-1] to COM0
+            0xD3, 0x00,              # display offset
+            0xDA, 0x02 if width > 2 * height else 0x12,
+            0xD5, 0x80,              # clock
+            0xD9, 0xF1,              # pre-charge (internal VCC)
+            0xDB, 0x30,              # VCOM deselect
+            0x81, 0xFF,              # contrast
+            0xA4,                    # show the RAM
+            0xA6,                    # not inverted
+            0xAD, 0x30,              # internal IREF
+            0x8D, 0x14,              # charge pump on (internal VCC)
+            0xAF,                    # display on
+        ):
+            self.write_cmd(cmd)
+        self.fill(0)
+        self.show()
+
+    def write_cmd(self, cmd):
+        self.temp[0] = 0x80
+        self.temp[1] = cmd
+        self.i2c.writeto(self.addr, self.temp)
+
+    def show(self):
+        x0 = (128 - self.width) // 2
+        for cmd in (0x21, x0, x0 + self.width - 1, 0x22, 0, self.pages - 1):
+            self.write_cmd(cmd)
+        self.write_list[1] = self.buffer
+        self.i2c.writevto(self.addr, self.write_list)
+
+    # framebuf only has ellipse() and poly() from MicroPython 1.20 on: on older
+    # firmware these slower Python versions (same arguments) are used instead.
+    if not hasattr(framebuf.FrameBuffer, "ellipse"):
+        def ellipse(self, x, y, xr, yr, c, f=False, m=0xF):
+            # m: which quarters, bit 0 top right, 1 top left, 2 bottom left, 3 bottom right
+            m = 0xF if m is None else m
+            for dy in range(-yr, yr + 1):
+                w = int(xr * math.sqrt(max(0, 1 - (dy / yr) ** 2)) + 0.5) if yr else xr
+                right = (dy <= 0 and m & 1) or (dy >= 0 and m & 8)
+                left = (dy <= 0 and m & 2) or (dy >= 0 and m & 4)
+                if f:
+                    if left or right:
+                        x0 = x - w if left else x
+                        self.hline(x0, y + dy, (x + w if right else x) - x0 + 1, c)
+                else:
+                    if right:
+                        self.pixel(x + w, y + dy, c)
+                    if left:
+                        self.pixel(x - w, y + dy, c)
+            if not f:            # also column by column, so the flat parts have no gaps
+                for dx in range(-xr, xr + 1):
+                    h = int(yr * math.sqrt(max(0, 1 - (dx / xr) ** 2)) + 0.5) if xr else yr
+                    if m & (1 if dx >= 0 else 2):
+                        self.pixel(x + dx, y - h, c)
+                    if m & (8 if dx >= 0 else 4):
+                        self.pixel(x + dx, y + h, c)
+
+    if not hasattr(framebuf.FrameBuffer, "poly"):
+        def poly(self, x, y, coords, c, f=False):
+            n = len(coords) // 2
+            pts = [(coords[2 * i], coords[2 * i + 1]) for i in range(n)]
+            if f:                # scanline fill
+                ys = [p[1] for p in pts]
+                for py in range(min(ys), max(ys) + 1):
+                    xs = []
+                    for i in range(n):
+                        (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % n]
+                        if y0 <= py < y1 or y1 <= py < y0:
+                            xs.append(x0 + (py - y0) * (x1 - x0) / (y1 - y0))
+                    xs.sort()
+                    for k in range(0, len(xs) - 1, 2):
+                        a, b = int(xs[k] + 0.5), int(xs[k + 1] + 0.5)
+                        self.hline(x + a, y + py, b - a + 1, c)
+            for i in range(n):   # the outline (also crisp edges for the fill)
+                (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % n]
+                self.line(x + x0, y + y0, x + x1, y + y1, c)
+
+
 class Screen:
     """The hedgehog's face on the OLED, redrawn from wait() every OLED_EVERY_MS."""
 
@@ -401,12 +505,11 @@ class Screen:
         self.msg = ""
         self.next = 0
         try:
-            import ssd1306
             i2c = I2C(0, sda=Pin(OLED_SDA_PIN), scl=Pin(OLED_SCL_PIN), freq=400000)
-            self.oled = ssd1306.SSD1306_I2C(OLED_W, OLED_H, i2c, addr=OLED_ADDR)
-        except (ImportError, OSError):
+            self.oled = SSD1306(OLED_W, OLED_H, i2c, addr=OLED_ADDR)
+        except OSError:
             self.oled = None
-            print("# no screen on GPIO{} / GPIO{} (or no ssd1306 driver): running without it".format(
+            print("# no screen on GPIO{} / GPIO{}: running without it".format(
                 OLED_SDA_PIN, OLED_SCL_PIN))
         rx, ry = self.RX, self.RY
         self.spikes = []
@@ -525,9 +628,9 @@ def wait(ms):
         screen.tick(now)
         fan.tick(now)
         data.poll()
-        if data.toggle_mute:
-            data.toggle_mute = False
-            fx.toggle_mute(now)
+        if data.mute is not None:
+            fx.set_mute(data.mute, now)
+            data.mute = None
         if data.toggle_fan:
             data.toggle_fan = False
             fan.toggle(now)
@@ -567,24 +670,28 @@ def write_angle(angle):
 
 
 class Fan:
-    """The bedroom fan: a second servo swinging between FAN_MIN_DEG and FAN_MAX_DEG."""
+    """The bedroom fan: a 360 servo spinning at FAN_SPIN_US, or a normal one
+    swinging between FAN_MIN_DEG and FAN_MAX_DEG."""
 
     def __init__(self):
-        self.servo = PWM(Pin(FAN_PIN), freq=50, duty_u16=duty_for(FAN_MIN_DEG))
+        # 360 servo: no pulses at all = stopped (a 1500 us pulse can still creep)
+        self.servo = PWM(Pin(FAN_PIN), freq=50, duty_u16=0 if FAN_360 else duty_for(FAN_MIN_DEG))
         self.on = False
 
     def toggle(self, now):
         self.on = not self.on
+        if FAN_360:
+            self.servo.duty_u16(int(FAN_SPIN_US / 20000 * 65535) if self.on else 0)
         print("{},fan,{}".format(now, 1 if self.on else 0))
 
     def tick(self, now):
-        if self.on:
+        if self.on and not FAN_360:
             swing = (1 - math.cos(2 * math.pi * (now % FAN_PERIOD_MS) / FAN_PERIOD_MS)) / 2
             self.servo.duty_u16(duty_for(FAN_MIN_DEG + (FAN_MAX_DEG - FAN_MIN_DEG) * swing))
 
     def off(self):
         self.on = False
-        self.servo.duty_u16(duty_for(FAN_MIN_DEG))
+        self.servo.duty_u16(0 if FAN_360 else duty_for(FAN_MIN_DEG))
 
 
 fan = Fan()
