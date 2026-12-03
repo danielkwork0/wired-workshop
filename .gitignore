@@ -1,3 +1,15 @@
 __pycache__/
 *.pyc
 *.log
+presentation/
+node_modules/
+scan-*.csv
+*.png
+*.svg
+*.jpg
+*.jpeg
+*.mp4
+*.pdf
+*.docx
+*.pptx
+finalProject/circuit-m5.py
